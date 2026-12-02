@@ -633,7 +633,7 @@ pub(super) fn stage_pack(
     // the frame that applies the reload (about 20 ms of it).
     let (render, atlas, panorama, (sounds, ui_metadata, language)) = std::thread::scope(|s| {
         let atlas = s.spawn(|| {
-            HudAtlas::build_over_with_image(&root, vanilla_root, mod_image)
+            HudAtlas::build_over_with_image(&root, vanilla_root, mod_image, Some(&super::Game::game_dir()))
                 .map_err(|e| e.to_string())
         });
         let panorama = s.spawn(|| atlas_client::gfx::panorama::Faces::load(&root, vanilla_root));

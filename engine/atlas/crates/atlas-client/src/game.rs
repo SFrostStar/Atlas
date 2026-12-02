@@ -5531,6 +5531,7 @@ impl Game<'_> {
                 self.screen = Screen::Inventory;
             }
         }
+        self.atlas_item_scroller_tick();
         if self.remote.is_some() {
             return self.tick_remote();
         }
@@ -6288,6 +6289,7 @@ impl Game<'_> {
         // tooltips, so a native mod draws over it here. Never `Playing`: the
         // prompts, books and sign editors drawn over gameplay keep it, draw
         // after this point and so over what a mod drew.
+        self.atlas_item_scroller_render(&mut batch);
         self.fire_screen_render_post(&mut batch);
         self.draw_saving_indicator(&mut batch);
         self.draw_every_toast(&mut batch, !show_hud);
@@ -6725,6 +6727,7 @@ impl Game<'_> {
         laps.lap("eg_items_misc");
         // Mobs and their projectiles (a span each).
         self.mob_geometry(camera, alpha, &mut out);
+        self.nea_world_maps(camera, alpha, false, &mut out);
         self.mark_motion(out.len(), 0);
         laps.lap("eg_mobs");
         // In first person only a shader pack's shadow pass draws the player.
@@ -6733,6 +6736,7 @@ impl Game<'_> {
         self.mark_motion(player_start, Self::MOTION_OWN_PLAYER);
         let player_alpha = self.own_player_alpha();
         self.player_model_geometry(camera, player_alpha, &mut out);
+        self.nea_world_maps(camera, player_alpha, true, &mut out);
         // A native pack's shadow pass alone gets the first-person model (no per-entity draws).
         if self.pack_ids.is_none() && !self.own_body_in_view() {
             self.shadow_only_vertices
@@ -10094,6 +10098,16 @@ impl Game<'_> {
         // carries text closes that screen or moves its focus. The title's
         // screens keep theirs for the same reason: their key path types into
         // the world name, the seed and a server's address.
+        if let WindowEvent::KeyboardInput { event: key_event, .. } = &event
+            && self.atlas_item_scroller_key(key_event)
+        {
+            if key_event.state == ElementState::Released
+                && let PhysicalKey::Code(key) = key_event.physical_key
+            {
+                self.keys.remove(&key);
+            }
+            return;
+        }
         let mut typed: Option<String> = None;
         if let WindowEvent::KeyboardInput {
             event: key_event, ..
@@ -10191,7 +10205,10 @@ impl Game<'_> {
                 if !pressed {
                     self.atlas_macros_input(&atlas_client::keybinds::mouse_name(*button), false);
                 }
-                if self.atlas_macros_mouse(*button, pressed) || self.atlas_minimap_waypoints_mouse(*button, pressed) {
+                if self.atlas_item_scroller_mouse(*button, pressed)
+                    || self.atlas_macros_mouse(*button, pressed)
+                    || self.atlas_minimap_waypoints_mouse(*button, pressed)
+                {
                     return Ok(());
                 }
                 let button = glfw_button(*button);
@@ -10383,6 +10400,9 @@ impl Game<'_> {
                         }) * wheel_sensitivity
                     };
                     let d = scaled(raw_y) as f32;
+                    if self.screen == Screen::Mod && self.atlas_item_scroller_scroll(scaled(raw_y)) {
+                        return Ok(());
+                    }
                     if self.atlas_macros_scroll(d)||self.atlas_minimap_waypoints_scroll(d)||self.atlas_ias_scroll(d)||self.atlas_config_scroll(d)||self.atlas_visual_screen_scroll(d){return Ok(());}
                     // ScreenEvent.MouseScrolled.Pre: the open screen hears of
                     // the wheel before anything scrolls, and a cancelled turn
@@ -10494,7 +10514,8 @@ impl Game<'_> {
                     }
                     let port_wheel = matches!(self.screen, Screen::Inventory | Screen::Creative)
                         && !bundle
-                        && self.atlas_mouse_tweaks_scroll(scaled(raw_y), self.inventory_target().0);
+                        && (self.atlas_item_scroller_scroll(scaled(raw_y))
+                            || self.atlas_mouse_tweaks_scroll(scaled(raw_y), self.inventory_target().0));
                     if self.screen == Screen::Inventory
                         && d != 0.0
                         && !bundle
@@ -10732,6 +10753,7 @@ impl Game<'_> {
                             self.recipe_book_release();
                         }
                         Screen::Chat if pressed && button == MouseButton::Left => self.chat_click(),
+                        Screen::Chat if pressed && button == MouseButton::Right => self.chat_patches_right_click(),
                         Screen::Creative if pressed => {
                             self.click_creative(button == MouseButton::Right);
                         }

@@ -2672,10 +2672,12 @@ pub fn held_item_transform(
 }
 
 /// `ArmedEntityRenderState.extractArmedEntityRenderState`: each arm's item
-/// model reads the stack held by that arm. Only the main hand currently
-/// retains a full stack; the off hand must not inherit its item or components.
+/// model reads its own stack and the equipment components for that hand.
 pub fn held_item_stack(extra: &super::Extra, off_hand: bool) -> Option<crate::items::ItemStack> {
     let item = if off_hand {
+        if let Some(stack) = extra.off_hand_stack() {
+            return Some(stack.clone());
+        }
         extra.off_hand.as_ref()?
     } else {
         if let Some(stack) = extra.main_hand_stack() {

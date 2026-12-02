@@ -13,6 +13,7 @@ pub mod ai;
 pub mod allay;
 pub mod ambient;
 pub mod anim;
+pub mod nea;
 pub mod animal_brain;
 pub mod aquatic;
 pub mod armadillo;
@@ -909,6 +910,7 @@ pub struct Extra {
     /// which `LivingEntity.setSprinting`'s speed modifier makes faster.
     pub sprinting: bool,
     pub passenger: bool,
+    pub first_passenger: bool,
     /// AgeableMob.age: negative while a baby (a tadpole counts up to 24000).
     pub age: i32,
     /// `AgeLocked` (tadpoles fed a slime ball... and ageable mobs).
@@ -1000,6 +1002,7 @@ pub struct Extra {
     /// Components of the current held stack; setters clear these on replacement.
     main_hand_stack: Option<crate::items::ItemStack>,
     pub off_hand: Option<Arc<str>>,
+    off_hand_stack: Option<crate::items::ItemStack>,
     /// The head item (`getItemBySlot(HEAD)`), on every mob.
     pub head: Option<Arc<str>>,
     /// The body item (`getItemBySlot(BODY)`): a horse's armour, a llama's
@@ -1050,6 +1053,7 @@ pub struct Extra {
     pub swim: SwimAnimation,
     /// `ClientAvatarState` of a player: the cloak, bob and walked distance its cape swings with.
     pub avatar: crate::camera::AvatarBob,
+    pub nea: Option<Box<nea::Runtime>>,
     /// The arm the current swing moves (`currentSwing.hand().asArm`): `Some(true)`
     /// for the right arm.
     pub swing_right_arm: Option<bool>,
@@ -1226,6 +1230,17 @@ impl Extra {
         self.main_hand_stack
             .as_ref()
             .filter(|s| self.main_hand.as_ref() == Some(&s.item))
+    }
+    pub fn set_off_hand(&mut self, item: Option<Arc<str>>) {
+        self.off_hand = item;
+        self.off_hand_stack = None;
+    }
+    pub fn set_off_hand_stack(&mut self, stack: crate::items::ItemStack) {
+        self.off_hand = Some(stack.item.clone());
+        self.off_hand_stack = Some(stack);
+    }
+    pub fn off_hand_stack(&self) -> Option<&crate::items::ItemStack> {
+        self.off_hand_stack.as_ref().filter(|s| self.off_hand.as_ref() == Some(&s.item))
     }
     pub fn take_main_hand(&mut self) -> Option<Arc<str>> {
         self.main_hand_stack = None;

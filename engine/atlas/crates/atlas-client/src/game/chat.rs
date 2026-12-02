@@ -2,6 +2,7 @@
 //! (game rules, the world clock, difficulty), bound to the game.
 #[cfg(test)]
 mod suggestion_completion_tests;
+mod patches;
 
 use super::{Game, Screen};
 use atlas_client::{
@@ -231,6 +232,7 @@ fn should_discard_draft(reason: ChatExit, save_chat_drafts: bool) -> bool {
 #[derive(Default)]
 pub struct UiState {
     pub chat: Chat,
+    chat_patches: patches::Ui,
     pub chat_screen: Option<ChatScreen>,
     /// `ChatComponent.latestDraft`.
     pub chat_draft: Option<ChatDraft>,
@@ -1001,12 +1003,14 @@ impl Game<'_> {
     pub(super) fn open_chat_method(&mut self, prefix: &str) {
         // handleKeybinds: the number keys select before key.chat and key.command.
         self.select_queued_hotbar();
+        self.sync_chat_patches();
         let command = prefix == "/";
+        let vanilla_draft = self.ui.chat.patch_config().is_none();
         let draft = self
             .ui
             .chat_draft
             .as_ref()
-            .filter(|d| !command || d.command)
+            .filter(|d| !command || (vanilla_draft && d.command))
             .map(|d| d.text.clone());
         self.open_chat(draft.as_deref().unwrap_or(prefix), draft.is_some());
         self.ui.chat_draft_shown = draft.is_some() && self.ui.chat_screen.is_some();
@@ -1018,6 +1022,7 @@ impl Game<'_> {
         if self.player.is_none() {
             return;
         }
+        self.sync_chat_patches();
         self.ui.chat_draft_shown = false;
         self.refresh_dynamic_registries();
         let size = self
@@ -1041,6 +1046,8 @@ impl Game<'_> {
             self.chat_abilities(),
         );
         screen.auto_suggestions = self.settings.auto_suggestions;
+        screen.patch_prefix_history(self.ui.chat.patch_config().is_some_and(|config| config.search_prefix));
+        self.chat_patches_open(b.width as i32, b.height as i32);
         self.ui.chat_screen = Some(screen);
         self.ui.chat_opened = Some(std::time::Instant::now());
         self.screen = Screen::Chat;
@@ -1105,6 +1112,7 @@ impl Game<'_> {
     /// sent); blank text discards the draft. A draft still shown unchanged
     /// stays as it is.
     fn keep_chat_draft(&mut self, text: &str, reason: ChatExit) {
+        self.chat_patches_close();
         // During PvP & HUD's chat search the box holds the query: the draft is the text the
         // search put aside, whichever way the chat closed.
         let aside;
@@ -1117,9 +1125,11 @@ impl Game<'_> {
         };
         let unchanged =
             self.ui.chat_draft_shown && self.ui.chat_draft.as_ref().is_some_and(|d| d.text == text);
-        if should_discard_draft(reason, self.settings.file.bool("saveChatDrafts"))
-            || text.trim().is_empty()
-        {
+        let discard = self.chat_patches_draft(reason, text).map_or_else(
+            || should_discard_draft(reason, self.settings.file.bool("saveChatDrafts")),
+            |keep| !keep,
+        );
+        if discard || text.trim().is_empty() {
             self.ui.chat_draft = None;
         } else if !unchanged {
             self.ui.chat_draft = Some(ChatDraft {
@@ -1244,6 +1254,7 @@ impl Game<'_> {
     /// A line on the window's own chat when the Chat option lets `source`
     /// through.
     fn local_chat_line(&mut self, text: Text, indicator: Option<u32>, source: ChatSource) {
+        self.sync_chat_patches();
         if !self.ui.chat.shows(source) {
             return;
         }
@@ -1261,6 +1272,9 @@ impl Game<'_> {
     /// Keys while the chat screen is open.
     pub(super) fn chat_key(&mut self, event: &KeyEvent) {
         if let Some(shortcut) = self.edit_shortcut(event) {
+            if self.chat_patches_shortcut(shortcut) {
+                return;
+            }
             let m = Measure(&self.gui.atlas.font);
             let c = Commands {
                 dispatcher: chat_tree(&self.remote),
@@ -1283,8 +1297,12 @@ impl Game<'_> {
         // while a screen is open.
         let ctrl = self.has_control_down_with_quirk();
         let shift = self.has_shift_down();
+        if self.chat_patches_key(key, typed_text, shift, ctrl) {
+            return;
+        }
         // PvP & HUD's chat search: Ctrl+F starts and stops it, Enter stops it (sends nothing).
-        if self.pvp_chat().search
+        if self.ui.chat.patch_config().is_none()
+            && self.pvp_chat().search
             && match key {
                 KeyCode::KeyF => ctrl,
                 KeyCode::Enter | KeyCode::NumpadEnter => self.pvp.chat_search,
@@ -1389,6 +1407,9 @@ impl Game<'_> {
     }
     /// Text typed into the chat box (control socket `chat`).
     pub(super) fn chat_type(&mut self, text: &str) {
+        if self.chat_patches_type(text) {
+            return;
+        }
         let m = Measure(&self.gui.atlas.font);
         let c = Commands {
             dispatcher: chat_tree(&self.remote),
@@ -1461,6 +1482,9 @@ impl Game<'_> {
         self.ui.chat.scroll_by(amount as i32, true);
     }
     pub(super) fn chat_click(&mut self) {
+        if self.chat_patches_click(false) {
+            return;
+        }
         let cursor = self.cursor;
         let height = self.renderer.as_ref().map_or(720.0, |r| {
             HudBatch::new([r.config.width, r.config.height]).height
@@ -1673,6 +1697,8 @@ impl Game<'_> {
     /// Chat lines over the HUD (focused while the chat screen is open).
     pub(super) fn draw_chat(&mut self, batch: &mut HudBatch) {
         let focused = self.screen == Screen::Chat;
+        self.chat_patches_update(focused);
+        let patched = self.ui.chat.patch_config().is_some();
         let options = self.pvp_chat();
         self.ui.chat.set_qol(&self.gui.atlas, options.qol());
         // A search ends with its option; a chat closed some other way ends it in keep_chat_draft.
@@ -1680,17 +1706,17 @@ impl Game<'_> {
             // The chat went without closing (leaving the world): nothing to give back.
             self.pvp.chat_search = false;
             self.pvp.chat_search_aside.clear();
-        } else if self.pvp.chat_search && !options.search {
+        } else if self.pvp.chat_search && (!options.search || patched) {
             self.toggle_chat_search();
         }
         let query = self
             .ui
             .chat_screen
             .as_ref()
-            .filter(|_| focused && self.pvp.chat_search)
+            .filter(|_| focused && self.pvp.chat_search && !patched)
             .map(|s| s.value());
         self.ui.chat.set_search(&self.gui.atlas, query);
-        self.ui.chat.search_prompt = focused && self.pvp.chat_search;
+        self.ui.chat.search_prompt = focused && self.pvp.chat_search && !patched;
         if self.ui.hide_gui && !focused {
             return;
         }
@@ -1777,6 +1803,9 @@ impl Game<'_> {
         if in_bed {
             let button = Self::leave_bed_draws(&m, mouse, batch.width, batch.height);
             atlas_client::screen_draw::paint(batch, &self.gui.atlas, &button);
+        }
+        if self.draw_chat_patches(batch, blink, background) {
+            return;
         }
         // The hovered message part's tooltip (`renderComponentHoverEffect`),
         // or the text of the message tag under the cursor.
@@ -1925,7 +1954,8 @@ impl Game<'_> {
                 self.ui.clock.paused = *p != 0;
             }
         }
-        self.ui.chat.clear();
+        let name = self.world_root.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_owned();
+        self.chat_patches_session(&name, false);
         self.build_registries();
         // The world opens with its test instances (`Registries.TEST_INSTANCE`).
         self.snapshot_test_defs();

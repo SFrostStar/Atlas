@@ -338,6 +338,25 @@ test('production Windows installer runs after its launcher process exits', { ski
   assert.equal(fs.readFileSync(path.join(root, 'resources/app.asar'), 'utf8'), 'new launcher');
 });
 
+test('an activated bootstrap-managed launcher can refresh its loader without changing the version', async t => {
+  const root = scratch(t);
+  const active = path.join(root, 'atlas-bootstrap-version.txt');
+  const target = path.join(root, 'Atlas-Launcher.exe');
+  const bundled = path.join(root, 'atlas-bootstrap.exe');
+  const marker = '1.4.4\r\n';
+  fs.writeFileSync(active, marker);
+  fs.writeFileSync(target, 'MZ old loader');
+  fs.writeFileSync(bundled, 'MZ new loader');
+  const { refreshBootstrap } = require('../lib/bootstrap-refresh.cjs');
+  assert.equal(await refreshBootstrap(root, '1.4.3', bundled), false);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'MZ old loader');
+  assert.equal(await refreshBootstrap(root, '1.4.4', bundled), true);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'MZ new loader');
+  assert.equal(fs.readFileSync(active, 'utf8'), marker);
+  assert.equal(await refreshBootstrap(root, '1.4.4', bundled), false);
+  assert.equal(fs.readdirSync(root).some(file => file.endsWith('.tmp')), false);
+});
+
 test('release builder keeps verified native sources outside the main update', { skip: process.platform !== 'win32' }, async t => {
   const root = scratch(t), portable = path.join(root, 'portable'), output = path.join(root, 'release');
   const fixture = releaseFixture();
@@ -361,6 +380,14 @@ test('release builder keeps verified native sources outside the main update', { 
   await assert.rejects(buildRelease(portable, output, '1.1.0'), /does not match the launcher descriptor/);
   fs.writeFileSync(sourcePath, sourceArchive);
   const built = await buildRelease(portable, output, '1.1.0');
+  const mainArchive = fs.readFileSync(built.archive);
+  for (const file of built.manifest.files) {
+    const { offset, size, method } = file.zip;
+    const range = mainArchive.subarray(offset, offset + size);
+    const contents = method === 8 ? zlib.inflateRawSync(range) : range;
+    assert.equal(contents.length, file.size);
+    assert.equal(digest(contents), file.sha256);
+  }
   const release = { ...fixture.release, assets: [{ name: built.manifest.archive.name, size: built.manifest.archive.size, browser_download_url: `https://github.com/${REPOSITORY}/releases/download/atlas-1.1.0/${built.manifest.archive.name}` }] };
   validateManifest(built.manifest, release);
   assert.deepEqual(fs.readFileSync(path.join(output, sourceName)), sourceArchive);

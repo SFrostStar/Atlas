@@ -212,12 +212,10 @@ pub(super) fn load_core(
                 let item_renderer = startup::time("core.item_models", || {
                     if headless {
                         atlas_client::item_render::ItemRenderer::load_for_server(root, library)
-                    } else if let Some(document) = entity_models_for_render.as_deref() {
-                        atlas_client::item_render::ItemRenderer::load_with_library_and_entity_models(
-                            root, library, document,
-                        )
                     } else {
-                        atlas_client::item_render::ItemRenderer::load_with_library(root, library)
+                        atlas_client::item_render::ItemRenderer::load_for_client(
+                            root, library, entity_models_for_render.as_deref(), &super::Game::game_dir(),
+                        )
                     }
                 })
                 .map_err(|e| e.to_string());

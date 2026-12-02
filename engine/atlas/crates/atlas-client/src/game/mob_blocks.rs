@@ -410,6 +410,12 @@ impl Game<'_> {
         // ItemInHandLayer submits with OverlayTexture.NO_OVERLAY: no hurt tint.
         for (item, off_hand) in [(&mob.extra.main_hand, false), (&mob.extra.off_hand, true)] {
             let Some(item) = item else { continue };
+            if let Some(nea) = &mob.extra.nea {
+                let hidden = if nea.map_replaces_item(mob, off_hand) { lit } else { nea.hide_item(mob, off_hand) };
+                if hidden {
+                    continue;
+                }
+            }
             let left = off_hand != mob.main_arm_left();
             // PlayerItemInHandLayer.submitArmWithItem (avatars only): a spyglass
             // in use, with no swing in progress, is held to the eye (`heldOnHead`).
@@ -520,6 +526,34 @@ impl Game<'_> {
             } else {
                 self.submit_item_unlit(&state, t, light, out);
             }
+        }
+        let Some(sword) = mob.extra.nea.as_ref().and_then(|nea| nea.visible_sword(mob)) else {
+            return;
+        };
+        let Some(body) = render::part_transform(mob, alpha as f32, camera, self.res.mob_data(), "body") else {
+            return;
+        };
+        let left = mob.main_arm_left();
+        let wearing_armor = mob.extra.legs.is_some()
+            || mob.extra.chest.as_deref().is_some_and(|item| item != "minecraft:elytra");
+        let x = if wearing_armor { 0.3 } else { 0.28 } * if left { -1.0 } else { 1.0 };
+        let t = body * glam::Mat4::from_translation(glam::Vec3::new(x, 0.85, 0.25))
+            * glam::Mat4::from_rotation_x(-80.0_f32.to_radians())
+            * glam::Mat4::from_rotation_y(std::f32::consts::PI);
+        let (context, ordinal) = if left {
+            (atlas_assets::item_model::DisplayContext::ThirdPersonLeftHand, 1)
+        } else {
+            (atlas_assets::item_model::DisplayContext::ThirdPersonRightHand, 2)
+        };
+        let mut owner = super::item_draw::owner_at(
+            [mob.position.x, mob.position.y, mob.position.z], mob.body_yaw, &mob.kind.id,
+        );
+        owner.main_arm_left = left;
+        let state = self.resolve_item_in_hand(sword, context, Some(&owner), mob.id as i32 + ordinal, atlas_client::cit::Hand::Main);
+        if lit {
+            self.submit_item_world(&state, t, light, out);
+        } else {
+            self.submit_item_unlit(&state, t, light, out);
         }
     }
     /// `CustomHeadLayer`: non-armour items worn in the head slot (carved

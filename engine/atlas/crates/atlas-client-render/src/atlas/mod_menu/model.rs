@@ -49,6 +49,10 @@ pub fn original_config(id: &str) -> bool {
             | "atlas-totemtweaks"
             | "atlas-mousetweaks"
             | "atlas-ias"
+            | "atlas-notenoughanimations"
+            | "atlas-item-scroller"
+            | "atlas-cit-reborn"
+            | "atlas-chatpatches"
     )
 }
 impl Entry {

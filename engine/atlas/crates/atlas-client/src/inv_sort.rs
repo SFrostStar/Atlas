@@ -52,6 +52,35 @@ pub fn plan(
     rank: &dyn Fn(&ItemStack) -> Rank,
     max: &dyn Fn(&ItemStack) -> u32,
 ) -> Vec<usize> {
+    plan_ordered(slots, max, |stacks| {
+        let ranks: Vec<Rank> = stacks.iter().map(rank).collect();
+        let mut order: Vec<usize> = (0..stacks.len()).collect();
+        order.sort_by(|&a, &b| {
+            ranks[a]
+                .cmp(&ranks[b])
+                .then(stacks[b].count.cmp(&stacks[a].count))
+        });
+        order
+    })
+}
+
+pub fn plan_by(
+    slots: &[Option<ItemStack>],
+    compare: &dyn Fn(&ItemStack, &ItemStack) -> std::cmp::Ordering,
+    max: &dyn Fn(&ItemStack) -> u32,
+) -> Vec<usize> {
+    plan_ordered(slots, max, |stacks| {
+        let mut order: Vec<usize> = (0..stacks.len()).collect();
+        order.sort_by(|&a, &b| compare(&stacks[a], &stacks[b]));
+        order
+    })
+}
+
+fn plan_ordered(
+    slots: &[Option<ItemStack>],
+    max: &dyn Fn(&ItemStack) -> u32,
+    order: impl FnOnce(&[ItemStack]) -> Vec<usize>,
+) -> Vec<usize> {
     let n = slots.len();
     let mut sim = Sim {
         slots: slots.to_vec(),
@@ -80,14 +109,7 @@ pub fn plan(
         }
     }
     let stacks: Vec<ItemStack> = sim.slots.iter().flatten().cloned().collect();
-    let ranks: Vec<Rank> = stacks.iter().map(rank).collect();
-    let mut order: Vec<usize> = (0..stacks.len()).collect();
-    order.sort_by(|&a, &b| {
-        ranks[a]
-            .cmp(&ranks[b])
-            .then(stacks[b].count.cmp(&stacks[a].count))
-    });
-    let target: Vec<Option<ItemStack>> = order
+    let target: Vec<Option<ItemStack>> = order(&stacks)
         .iter()
         .map(|&i| Some(stacks[i].clone()))
         .chain(std::iter::repeat(None))

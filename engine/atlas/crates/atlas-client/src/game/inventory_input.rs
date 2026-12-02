@@ -264,11 +264,16 @@ impl Game<'_> {
     }
     /// Mouse movement while a quick craft drag is running.
     pub(super) fn inventory_drag_move(&mut self) {
+        if self.atlas_item_scroller_drag() {
+            return;
+        }
         if self.atlas_mouse_tweaks_drag(self.inventory_target().0) {
             return;
         }
         if !self.atlas_mouse_tweaks_on()
-            && self.tweaks_on() && self.tweak_drag_move(self.inventory_target().0) {
+            && self.tweaks_on()
+            && self.tweak_drag_move(self.inventory_target().0)
+        {
             return;
         }
         let Some((ty, slots)) = self.inv_drag.clone() else {

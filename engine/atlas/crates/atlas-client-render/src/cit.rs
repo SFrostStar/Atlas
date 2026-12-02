@@ -2,6 +2,8 @@
 //! `optifine/cit/**/*.properties`, read from the overlay resource root. The rules themselves are
 //! `atlas_optifine::cit`'s.
 
+pub mod reborn;
+
 pub use atlas_optifine::cit::{Hand, Kind, Rule};
 
 use crate::cit_glint::{Global, StackGlint};
@@ -17,7 +19,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU32, AtomicU64, Ordering},
+};
+use std::time::{Duration, Instant};
 
 /// Every rule under the root's `optifine/cit/`, `mcpatcher/cit/` and CIT Resewn's
 /// `citresewn/cit/` folders, the one chosen first when several match first (`Rule::priority`).
@@ -62,15 +68,30 @@ pub struct CitRules {
     any_item: Vec<u32>,
     /// Per rule, per component test: its literal read as SNBT and as a JSON text component.
     literals: Vec<Vec<Prepared>>,
-    selected: Mutex<HashMap<u64, Option<u32>>>,
-    enchanted: Mutex<HashMap<u64, Vec<u32>>>,
-    glints: Mutex<HashMap<u64, Arc<StackGlint>>>,
+    reborn: Option<RebornRuntime>,
+    selected: Cache<Option<u32>>,
+    enchanted: Cache<Vec<u32>>,
+    glints: Cache<Arc<StackGlint>>,
+}
+
+#[derive(Debug)]
+struct RebornRuntime {
+    cache_ms: AtomicU64,
+    scroll_multiplier: AtomicU32,
 }
 
 #[derive(Debug, Default)]
 struct Prepared {
     snbt: Option<Tag>,
     json: Option<String>,
+}
+
+type Cache<T> = Mutex<HashMap<u64, Cached<T>>>;
+
+#[derive(Debug)]
+struct Cached<T> {
+    expires_at: Option<Instant>,
+    value: T,
 }
 
 /// Cache entries kept before the cache starts over.
@@ -82,6 +103,55 @@ impl CitRules {
         Self {
             global: crate::cit_glint::load_global(root),
             ..Self::new(load_rules(root))
+        }
+    }
+
+    /// Load the same OptiFine assets through the CIT Reborn compatibility rules when
+    /// the launcher installed the port for this game profile.
+    pub fn load_for_profile(root: &Path, profile: &Path) -> Self {
+        let Some(settings) = reborn::Settings::for_rendering(profile) else {
+            return Self::load(root);
+        };
+        if !settings.enabled {
+            return Self::default();
+        }
+        let index = reborn::PackIndex::load(root);
+        let rules = reborn::load_rules(root, &settings, &index);
+        let scroll = reborn::Defaults::load(profile).type_enchantment_scroll_multiplier;
+        Self {
+            global: index.glint(),
+            reborn: Some(RebornRuntime {
+                cache_ms: AtomicU64::new(settings.cache_ms.max(0) as u64),
+                scroll_multiplier: AtomicU32::new(scroll.to_bits()),
+            }),
+            ..Self::new(rules)
+        }
+    }
+
+    fn lifetime(&self) -> Option<Duration> {
+        self.reborn.as_ref().map(|config| {
+            Duration::from_millis(config.cache_ms.load(Ordering::Relaxed))
+        })
+    }
+
+    pub fn set_reborn_cache_interval(&self, cache_ms: i32) {
+        if let Some(config) = &self.reborn {
+            config.cache_ms.store(cache_ms.max(0) as u64, Ordering::Relaxed);
+            lock(&self.selected).clear();
+            lock(&self.enchanted).clear();
+            lock(&self.glints).clear();
+        }
+    }
+
+    pub fn scroll_multiplier(&self) -> f32 {
+        self.reborn.as_ref().map_or(1.0, |config| {
+            f32::from_bits(config.scroll_multiplier.load(Ordering::Relaxed))
+        })
+    }
+
+    pub fn set_reborn_scroll_multiplier(&self, multiplier: f32) {
+        if let Some(config) = &self.reborn {
+            config.scroll_multiplier.store(multiplier.to_bits(), Ordering::Relaxed);
         }
     }
 
@@ -142,14 +212,14 @@ impl CitRules {
         let candidates = self.by_item[kind as usize].get(&*stack.item)?;
         let comps = encode_components(stack);
         let key = cache_key((0, kind, hand), stack, max_damage, comps.as_ref());
-        if let Some(hit) = lock(&self.selected).get(&key) {
+        if let Some(hit) = cached(&self.selected, key) {
             return hit.map(|i| i as usize);
         }
         let found = candidates
             .iter()
             .copied()
             .find(|&i| self.matches(i, stack, hand, max_damage, comps.as_ref()));
-        remember(&self.selected, key, found);
+        remember(&self.selected, key, found, self.lifetime());
         found.map(|i| i as usize)
     }
 
@@ -169,12 +239,12 @@ impl CitRules {
             max_damage,
             comps.as_ref(),
         );
-        let hit = lock(&self.enchanted).get(&key).cloned();
+        let hit = cached(&self.enchanted, key);
         let found = hit.unwrap_or_else(|| {
             let mut all: Vec<u32> = named.iter().chain(&self.any_item).copied().collect();
             all.sort_unstable();
             all.retain(|&i| self.matches(i, stack, hand, max_damage, comps.as_ref()));
-            remember(&self.enchanted, key, all.clone());
+            remember(&self.enchanted, key, all.clone(), self.lifetime());
             all
         });
         found.into_iter().map(|i| i as usize).collect()
@@ -204,8 +274,8 @@ impl CitRules {
             max_damage,
             comps.as_ref(),
         );
-        if let Some(hit) = lock(&self.glints).get(&key) {
-            return Some(hit.clone());
+        if let Some(hit) = cached(&self.glints, key) {
+            return Some(hit);
         }
         let matched = self.enchantments(stack, hand, max_damage);
         let glint = Arc::new(StackGlint::new(
@@ -214,7 +284,7 @@ impl CitRules {
             stack.crafting_enchantments(),
             &self.global,
         ));
-        remember(&self.glints, key, glint.clone());
+        remember(&self.glints, key, glint.clone(), self.lifetime());
         Some(glint)
     }
 
@@ -270,12 +340,26 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn remember<V>(cache: &Mutex<HashMap<u64, V>>, key: u64, value: V) {
+fn cached<V: Clone>(cache: &Cache<V>, key: u64) -> Option<V> {
+    let cache = lock(cache);
+    let hit = cache.get(&key)?;
+    hit.expires_at
+        .is_none_or(|time| Instant::now() < time)
+        .then(|| hit.value.clone())
+}
+
+fn remember<V>(cache: &Cache<V>, key: u64, value: V, lifetime: Option<Duration>) {
+    if lifetime == Some(Duration::ZERO) {
+        return;
+    }
     let mut cache = lock(cache);
-    if cache.len() >= CACHE_LIMIT {
+    if cache.len() >= CACHE_LIMIT && !cache.contains_key(&key) {
         cache.clear();
     }
-    cache.insert(key, value);
+    cache.insert(key, Cached {
+        expires_at: lifetime.and_then(|time| Instant::now().checked_add(time)),
+        value,
+    });
 }
 
 /// What a cached answer depends on; `query` tells `select`, `enchantments` and `glint` apart.

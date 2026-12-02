@@ -628,5 +628,100 @@
     "dependencies": {"atlas": ">=1.4.2"},
     "icon": "atlas/modmenu/icons/atlas-minimap",
     "client": true
+  },
+  {
+    "id": "atlas-notenoughanimations",
+    "name": "Not Enough Animations",
+    "version": "1.12.5",
+    "description": "atlas.nea.description",
+    "authors": [
+      "tr7zw"
+    ],
+    "licenses": [
+      "tr7zw Protective License"
+    ],
+    "homepage": "https://modrinth.com/mod/not-enough-animations",
+    "source": "https://github.com/tr7zw/NotEnoughAnimations",
+    "client": true,
+    "credits": {
+      "contributor": [
+        "SFrostStar (Atlas port)"
+      ]
+    },
+    "dependencies": {
+      "atlas": ">=1.4.3"
+    }
+  },
+  {
+    "id": "atlas-item-scroller",
+    "name": "Item Scroller",
+    "version": "0.26.5",
+    "description": "atlas.item_scroller.description",
+    "authors": [
+      "masa"
+    ],
+    "licenses": [
+      "LGPL-3.0-only"
+    ],
+    "homepage": "https://www.curseforge.com/minecraft/mc-mods/item-scroller",
+    "source": "https://github.com/maruohon/itemscroller",
+    "client": true,
+    "credits": {
+      "contributor": [
+        "SFrostStar (Atlas port)"
+      ]
+    },
+    "dependencies": {
+      "atlas": ">=1.4.3"
+    },
+    "icon": "atlas/modmenu/icons/atlas-item-scroller"
+  },
+  {
+    "id": "atlas-cit-reborn",
+    "name": "CIT Reborn",
+    "version": "0.6.0",
+    "description": "atlas.cit_reborn.description",
+    "authors": [
+      "ponuing"
+    ],
+    "licenses": [
+      "MIT"
+    ],
+    "homepage": "https://modrinth.com/mod/cit-reborn-mod",
+    "source": "https://github.com/ponuing/CIT-Reborn",
+    "client": true,
+    "credits": {
+      "contributor": [
+        "SFrostStar (Atlas port)"
+      ]
+    },
+    "dependencies": {
+      "atlas": ">=1.4.3"
+    },
+    "icon": "atlas/modmenu/icons/atlas-cit-reborn"
+  },
+  {
+    "id": "atlas-chatpatches",
+    "name": "Chat Patches",
+    "version": "8.0-alpha.8",
+    "description": "atlas.chat_patches.description",
+    "authors": [
+      "OBro1961"
+    ],
+    "licenses": [
+      "LGPL-3.0-only"
+    ],
+    "homepage": "https://modrinth.com/mod/chatpatches",
+    "source": "https://github.com/mrbuilder1961/ChatPatches",
+    "client": true,
+    "credits": {
+      "contributor": [
+        "SFrostStar (Atlas port)"
+      ]
+    },
+    "dependencies": {
+      "atlas": ">=1.4.3"
+    },
+    "icon": "atlas/modmenu/icons/atlas-chatpatches"
   }
 ]

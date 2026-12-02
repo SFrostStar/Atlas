@@ -3,7 +3,10 @@
 mod actions;
 mod armor;
 mod aspect_ratio;
+mod cit_reborn;
 mod config_actions;
+mod config_chatpatches;
+mod config_nea;
 mod config_model;
 mod config_ui;
 mod esc_music;
@@ -11,6 +14,7 @@ mod esc_music_ui;
 mod food;
 mod ias;
 mod inventory_hud;
+mod item_scroller;
 mod macro_keybinds;
 mod minimap_port;
 mod minimap_settings;
@@ -23,7 +27,7 @@ mod visual;
 
 use super::{Game, native_hooks::NativeMod};
 use atlas_client::hud::HudBatch;
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path, sync::Arc};
 
 const IDS: [&str; 6] = [
     "atlas-appleskin",
@@ -41,6 +45,8 @@ pub(super) struct State {
     food: food::State,
     ias: ias::State,
     inventory_hud: inventory_hud::State,
+    item_scroller: item_scroller::State,
+    pub(in crate::game) nea: Arc<atlas_client::mobs::nea::Settings>,
     macro_keybinds: macro_keybinds::State,
     minimap: minimap_settings::Settings,
     minimap_runtime: minimap_port::Runtime,
@@ -80,6 +86,10 @@ impl State {
                             || *id == esc_music::ID
                             || *id == ias::ID
                             || *id == inventory_hud::ID
+                            || *id == item_scroller::ID
+                            || *id == atlas_client::mobs::nea::ID
+                            || *id == cit_reborn::ID
+                            || *id == "atlas-chatpatches"
                             || *id == macro_keybinds::ID
                             || *id == minimap_settings::ID
                             || *id == saturation_plus::ID
@@ -97,6 +107,12 @@ impl State {
         }
         if state.installed.contains(inventory_hud::ID) {
             state.inventory_hud = inventory_hud::State::load(home);
+        }
+        if state.installed.contains(item_scroller::ID) {
+            state.item_scroller = item_scroller::State::load(home);
+        }
+        if state.installed.contains(atlas_client::mobs::nea::ID) {
+            state.nea = Arc::new(atlas_client::mobs::nea::Settings::load(home));
         }
         if state.installed.contains(macro_keybinds::ID) {
             state.macro_keybinds = macro_keybinds::State::load(home);
@@ -130,6 +146,9 @@ impl Game<'_> {
     pub(in crate::game) fn atlas_config_value(&self, id: &str) -> Option<serde_json::Value> {
         match id {
             ias::ID => Some(self.atlas_ports.ias.config_value()),
+            cit_reborn::ID | cit_reborn::DEFAULTS_ID => Self::atlas_cit_config_value(id == cit_reborn::DEFAULTS_ID),
+            atlas_client::mobs::nea::ID => Some(self.atlas_ports.nea.config_value()),
+            "atlas-chatpatches" => Some(self.chat_patches_config_value()),
             inventory_hud::ID => Some(self.atlas_ports.inventory_hud.config_value()),
             minimap_settings::ID => Some(self.atlas_ports.minimap.config_value()),
             "atlas-appleskin" => Some(self.atlas_ports.food.config_value()),
@@ -142,6 +161,9 @@ impl Game<'_> {
     pub(in crate::game) fn atlas_config_default(&self, id: &str) -> Option<serde_json::Value> {
         match id {
             ias::ID => Some(ias::State::config_default()),
+            cit_reborn::ID | cit_reborn::DEFAULTS_ID => Self::atlas_cit_config_default(id == cit_reborn::DEFAULTS_ID),
+            atlas_client::mobs::nea::ID => Some(atlas_client::mobs::nea::Settings::default_config()),
+            "atlas-chatpatches" => Some(Self::chat_patches_config_default()),
             inventory_hud::ID => Some(inventory_hud::State::default_config()),
             minimap_settings::ID => Some(minimap_settings::Settings::default_config()),
             "atlas-appleskin" => Some(food::State::default_config()),
@@ -157,6 +179,9 @@ impl Game<'_> {
     ) -> Result<(), String> {
         match id {
             ias::ID => self.atlas_ports.ias.apply_config(&Self::game_dir(), value),
+            cit_reborn::ID | cit_reborn::DEFAULTS_ID => self.atlas_cit_config_apply(id == cit_reborn::DEFAULTS_ID, value),
+            atlas_client::mobs::nea::ID => Arc::make_mut(&mut self.atlas_ports.nea).set_config(&Self::game_dir(), value),
+            "atlas-chatpatches" => self.chat_patches_apply(value),
             inventory_hud::ID => self
                 .atlas_ports
                 .inventory_hud
@@ -178,7 +203,11 @@ impl Game<'_> {
         match id {
             mouse_tweaks::ID => self.atlas_mouse_tweaks_open(),
             macro_keybinds::ID => self.atlas_macros_open(),
+            item_scroller::ID => self.atlas_item_scroller_open(),
             ias::ID
+            | cit_reborn::ID
+            | atlas_client::mobs::nea::ID
+            | "atlas-chatpatches"
             | "atlas-appleskin"
             | "atlas-chunkanimator"
             | "atlas-zoomify"
@@ -192,7 +221,8 @@ impl Game<'_> {
     }
     /// Port-owned configuration can open from the title's Options as well as from a world.
     pub(in crate::game) fn atlas_open_port_screen(&mut self, id: &str) -> bool {
-        if !self.atlas_ports.installed.contains(id)
+        let installed_id = if id == cit_reborn::DEFAULTS_ID { cit_reborn::ID } else { id };
+        if !self.atlas_ports.installed.contains(installed_id)
             || self.renderer.is_none()
             || self.remote_loading()
         {
@@ -292,6 +322,10 @@ impl Game<'_> {
                 "Atlas Minimap",
                 "atlas.minimap.description",
             ),
+            (cit_reborn::ID, "CIT Reborn", "atlas.cit_reborn.description"),
+            (item_scroller::ID, "Item Scroller", "atlas.item_scroller.description"),
+            (atlas_client::mobs::nea::ID, "Not Enough Animations", "atlas.nea.description"),
+            ("atlas-chatpatches", "Chat Patches", "atlas.chat_patches.description"),
         ];
         for (id, name, description) in definitions
             .into_iter()
@@ -306,7 +340,8 @@ impl Game<'_> {
                 title: name.into(),
                 description: if matches!(
                     id,
-                    inventory_hud::ID | macro_keybinds::ID | minimap_settings::ID
+                    inventory_hud::ID | macro_keybinds::ID | minimap_settings::ID | cit_reborn::ID
+                        | item_scroller::ID | atlas_client::mobs::nea::ID | "atlas-chatpatches"
                 ) {
                     atlas_client::lang::get(description)
                 } else {
@@ -319,6 +354,10 @@ impl Game<'_> {
                         | saturation_plus::ID
                         | mouse_tweaks::ID
                         | totem_tweaks::ID
+                        | cit_reborn::ID
+                        | item_scroller::ID
+                        | atlas_client::mobs::nea::ID
+                        | "atlas-chatpatches"
                 ) {
                     Vec::new()
                 } else if id == IDS[1] {

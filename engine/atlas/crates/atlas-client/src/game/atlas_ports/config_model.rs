@@ -40,6 +40,7 @@ pub(super) struct Field {
 #[derive(Clone, Debug)]
 pub(super) enum Kind {
     Bool,
+    Text,
     Int {
         min: i64,
         max: i64,
@@ -101,6 +102,12 @@ impl Field {
 }
 
 pub(super) fn definition(id: &str) -> Option<Definition> {
+    if matches!(id, super::cit_reborn::ID | super::cit_reborn::DEFAULTS_ID) {
+        return Some(super::cit_reborn::definition(id == super::cit_reborn::DEFAULTS_ID));
+    }
+    if id == "atlas-chatpatches" {
+        return Some(super::config_chatpatches::definition());
+    }
     if id == super::ias::ID {
         return Some(super::ias::definition());
     }

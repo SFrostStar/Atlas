@@ -743,7 +743,7 @@ impl ItemRenderer {
         root: &Path,
         library: std::result::Result<Arc<ModelLibrary>, String>,
     ) -> crate::Result<Self> {
-        Self::load_tables(root, library, true, None)
+        Self::load_tables(root, library, true, None, None)
     }
     /// Reuse the parsed entity-model document from the shared startup batch.
     pub fn load_with_library_and_entity_models(
@@ -751,8 +751,17 @@ impl ItemRenderer {
         library: std::result::Result<Arc<ModelLibrary>, String>,
         document: &crate::mobs::EntityModelDocument,
     ) -> crate::Result<Self> {
-        Self::load_tables(root, library, true, Some(document))
+        Self::load_tables(root, library, true, Some(document), None)
     }
+    pub fn load_for_client(
+        root: &Path,
+        library: std::result::Result<Arc<ModelLibrary>, String>,
+        document: Option<&crate::mobs::EntityModelDocument>,
+        profile: &Path,
+    ) -> crate::Result<Self> {
+        Self::load_tables(root, library, true, document, Some(profile))
+    }
+
     /// What a dedicated server reads: the item prototypes (the stacks'
     /// default components) and ids, without the client item definitions,
     /// the special renderers' entity models and the grass colormap, which
@@ -761,13 +770,14 @@ impl ItemRenderer {
         root: &Path,
         library: std::result::Result<Arc<ModelLibrary>, String>,
     ) -> crate::Result<Self> {
-        Self::load_tables(root, library, false, None)
+        Self::load_tables(root, library, false, None, None)
     }
     fn load_tables(
         root: &Path,
         library: std::result::Result<Arc<ModelLibrary>, String>,
         drawn: bool,
         entity_models: Option<&crate::mobs::EntityModelDocument>,
+        profile: Option<&Path>,
     ) -> crate::Result<Self> {
         let prototypes: BTreeMap<String, Components> = atlas_world::item_defaults::shared(root)?
             .iter()
@@ -786,7 +796,7 @@ impl ItemRenderer {
         // CIT models and glint textures only affect drawing. A server still
         // needs item prototypes and ids, but never these resource-pack assets.
         let (library, cit) = if drawn {
-            cit::load(root, library?)
+            cit::load(root, library?, profile)
         } else {
             (library?, None)
         };

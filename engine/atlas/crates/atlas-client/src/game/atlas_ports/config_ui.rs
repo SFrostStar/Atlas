@@ -1,4 +1,6 @@
-//! Native implementation of the original Cloth and YACL configuration screens.
+//! Native implementation of the original mods' configuration screens.
+mod nea;
+
 use super::{
     Game,
     config_model::{self, Definition, Field, Frame, Kind},
@@ -504,6 +506,15 @@ impl State {
             [layout.right - reset_width, y, reset_width, 20.0],
         )
     }
+    fn edit_rect(&self, field: &Field, [x, y, w, _]: [f32; 4]) -> [f32; 4] {
+        if matches!(field.kind, Kind::Text | Kind::Color { .. })
+            && self.definition.as_ref().is_some_and(|d| d.frame == Frame::Yacl)
+        {
+            [x + w * 0.54, y + 1.0, w * 0.46 - 4.0, 18.0]
+        } else {
+            [x + 2.0, y + 1.0, w - 4.0, 18.0]
+        }
+    }
     fn editor(&mut self, field: &Field, rect: [f32; 4]) -> &mut EditBox {
         let value = self.draft.pointer(&field.path).unwrap_or(&Value::Null);
         let text = if matches!(field.kind, Kind::Color { .. }) {
@@ -539,6 +550,7 @@ impl State {
             return;
         };
         let value = match field.kind {
+            Kind::Text => Some(Value::String(text)),
             Kind::Color { alpha } => text
                 .trim()
                 .strip_prefix('#')
@@ -566,15 +578,25 @@ impl Game<'_> {
             && self.native_mod_screen() == Some(state.id.as_str())
     }
     pub(in crate::game) fn atlas_config_open(&mut self, id: &str) -> bool {
-        let Some(definition) = config_model::definition(id) else {
+        let nea = id == atlas_client::mobs::nea::ID;
+        let definition = if nea {
+            Some(super::config_nea::definition(self.res.items()))
+        } else {
+            config_model::definition(id)
+        };
+        let Some(definition) = definition else {
             return false;
         };
-        let Some(value) = self.atlas_config_value(id) else {
+        let Some(mut value) = self.atlas_config_value(id) else {
             return false;
         };
-        let Some(defaults) = self.atlas_config_default(id) else {
+        let Some(mut defaults) = self.atlas_config_default(id) else {
             return false;
         };
+        if nea {
+            value = super::config_nea::item_choices(value, self.res.items());
+            defaults = super::config_nea::item_choices(defaults, self.res.items());
+        }
         if !self.atlas_open_port_screen(id) {
             return false;
         }
@@ -605,6 +627,9 @@ impl Game<'_> {
     }
     fn atlas_config_close(&mut self) {
         let id = self.atlas_ports.config_ui.id.clone();
+        if id == super::cit_reborn::DEFAULTS_ID && self.atlas_cit_switch_page(super::cit_reborn::ID) {
+            return;
+        }
         self.atlas_ports.config_ui = State::default();
         self.native_mod_screen_close(&id);
     }
@@ -662,6 +687,10 @@ impl Game<'_> {
     pub(in crate::game) fn atlas_config_render(&mut self, batch: &mut HudBatch) -> bool {
         if !self.atlas_config_active() {
             return false;
+        }
+        if self.nea_config_active() {
+            self.nea_config_render(batch);
+            return true;
         }
         if let Some(mut editor) = self.atlas_ports.config_ui.position_editor.take() {
             editor.draw(batch, self);
@@ -988,7 +1017,18 @@ impl Game<'_> {
                         text_color,
                         true,
                     );
-                    if matches!(field.kind, Kind::Bool) {
+                    if matches!(field.kind, Kind::Text | Kind::Color { .. }) {
+                        let focused = state.focus.as_deref() == Some(field.path.as_str());
+                        let edit_rect = state.edit_rect(field, rect);
+                        if matches!(field.kind, Kind::Color { .. }) {
+                            let color = value.as_u64().unwrap_or_default() as u32;
+                            batch.fill(atlas, edit_rect[0] - 14.0, y + 4.0, 11.0, 12.0,
+                                rgba((color >> 16) as u8, (color >> 8) as u8, color as u8, 255));
+                        }
+                        let editor = state.editor(field, edit_rect);
+                        editor.focused = focused;
+                        editor.draw(batch, atlas, None);
+                    } else if matches!(field.kind, Kind::Bool) {
                         let x = rect[0] + rect[2] - 14.0;
                         batch.fill(atlas, x, y + 5.0, 10.0, 10.0, u32::MAX);
                         batch.fill(atlas, x + 1.0, y + 6.0, 8.0, 8.0, rgba(0, 0, 0, 255));
@@ -1049,7 +1089,8 @@ impl Game<'_> {
                         }
                         Kind::Int { slider: false, .. }
                         | Kind::Float { slider: false, .. }
-                        | Kind::Color { .. } => {
+                        | Kind::Color { .. }
+                        | Kind::Text => {
                             if matches!(field.kind, Kind::Color { .. }) {
                                 let c = state
                                     .draft
@@ -1274,14 +1315,19 @@ impl Game<'_> {
             }
             Kind::Int { slider: false, .. }
             | Kind::Float { slider: false, .. }
-            | Kind::Color { .. } => {
+            | Kind::Color { .. }
+            | Kind::Text => {
                 state.focus = Some(field.path.clone());
-                let field_rect = [rect[0] + 2.0, rect[1] + 1.0, rect[2] - 4.0, 18.0];
+                let field_rect = state.edit_rect(field, rect);
                 let editor = state.editor(field, field_rect);
                 editor.focused = true;
                 editor.click(&self.gui.atlas, self.cursor.0, false, false);
             }
             Kind::Action { action, .. } => {
+                if action == "citreborn.defaults" {
+                    self.atlas_cit_switch_page(super::cit_reborn::DEFAULTS_ID);
+                    return;
+                }
                 if action == "inventoryhud.arrange" {
                     if state.invalid.is_empty() {
                         state.position_editor = PositionEditor::new(&state.draft);
@@ -1310,6 +1356,10 @@ impl Game<'_> {
     pub(in crate::game) fn atlas_config_mouse(&mut self, button: i32, pressed: bool) -> bool {
         if !self.atlas_config_active() {
             return false;
+        }
+        if self.nea_config_active() {
+            self.nea_config_mouse(button, pressed);
+            return true;
         }
         let state = &mut self.atlas_ports.config_ui;
         if let Some(editor) = &mut state.position_editor {
@@ -1488,6 +1538,10 @@ impl Game<'_> {
     ) -> bool {
         if !self.atlas_config_active() {
             return false;
+        }
+        if self.nea_config_active() {
+            self.nea_config_key(key, ctrl, shift);
+            return true;
         }
         let state = &mut self.atlas_ports.config_ui;
         if let Some(editor) = &mut state.position_editor {
@@ -1718,6 +1772,10 @@ impl Game<'_> {
         if !self.atlas_config_active() {
             return false;
         }
+        if self.nea_config_active() {
+            self.nea_config_scroll(delta);
+            return true;
+        }
         if self.atlas_ports.config_ui.position_editor.is_some() {
             return true;
         }
@@ -1736,6 +1794,10 @@ impl Game<'_> {
     pub(in crate::game) fn atlas_config_drag(&mut self) -> bool {
         if !self.atlas_config_active() {
             return false;
+        }
+        if self.nea_config_active() {
+            self.nea_config_drag();
+            return true;
         }
         if let Some(editor) = &mut self.atlas_ports.config_ui.position_editor {
             editor.dragged([self.cursor.0, self.cursor.1]);

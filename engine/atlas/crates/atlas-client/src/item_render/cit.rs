@@ -102,8 +102,12 @@ pub fn worn_rule(rules: &CitRules, kind: Kind, stack: &ItemStack, item_max: u32)
 pub(super) fn load(
     root: &Path,
     library: Arc<ModelLibrary>,
+    profile: Option<&Path>,
 ) -> (Arc<ModelLibrary>, Option<CitModels>) {
-    let rules = CitRules::load(root);
+    let rules = profile.map_or_else(
+        || CitRules::load(root),
+        |profile| CitRules::load_for_profile(root, profile),
+    );
     // A `cit.properties` alone can still turn vanilla's glint off.
     if rules.is_empty() && rules.global.use_glint {
         return (library, None);

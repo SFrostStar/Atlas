@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Net;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -89,10 +91,115 @@ internal class SelfTest
         return update;
     }
 
+    static UpdateCore.Update RangedPackage(Version version, out byte[] bytes)
+    {
+        var files = new List<UpdateCore.PackageFile>();
+        using (var stream = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, true))
+            {
+                foreach (var path in Required)
+                {
+                    var contents = Encoding.ASCII.GetBytes(new string('x', 4096) +
+                        (path == "bundle/game/atlas-client.exe" ? version.ToString() : path));
+                    var header = (int)stream.Position;
+                    using (var output = zip.CreateEntry(path).Open()) output.Write(contents, 0, contents.Length);
+                    var zipBytes = stream.GetBuffer();
+                    Equal(BitConverter.ToUInt32(zipBytes, header), 0x04034b50u);
+                    files.Add(new UpdateCore.PackageFile {
+                        path = path, size = contents.Length, sha256 = Hash(contents),
+                        zip = new UpdateCore.ZipRange {
+                            offset = header + 30 + BitConverter.ToUInt16(zipBytes, header + 26) +
+                                BitConverter.ToUInt16(zipBytes, header + 28),
+                            size = BitConverter.ToUInt32(zipBytes, header + 18),
+                            method = BitConverter.ToUInt16(zipBytes, header + 8)
+                        }
+                    });
+                }
+            }
+            bytes = stream.ToArray();
+        }
+        var name = "Atlas-" + version + "-Update.zip";
+        var tag = "atlas-payload-" + version;
+        var hash = Hash(bytes);
+        var uri = new Uri("https://github.com/SFrostStar/Atlas/releases/download/" + tag + "/" + name);
+        var manifest = Json(new { schema = 1, repository = "SFrostStar/Atlas", platform = "win32-x64",
+            version = version.ToString(), tag = tag, files = files,
+            archive = new { name = name, size = bytes.Length, sha256 = hash } });
+        return UpdateCore.ParseManifest(manifest, version, tag, uri, bytes.Length, hash);
+    }
+
+    static void TestIncremental(string root)
+    {
+        var requests = new List<UpdateCore.ZipRange>();
+        byte[] archive;
+        var initial = RangedPackage(new Version("1.4.2"), out archive);
+        Action<UpdateCore.ZipRange, Action<Stream>> fetch = (range, read) =>
+        {
+            requests.Add(range);
+            using (var input = range == null ? new MemoryStream(archive) :
+                new MemoryStream(archive, (int)range.offset, (int)range.size, false))
+                read(input);
+        };
+        Equal(UpdateCore.InstallDownload(root, initial, null, CancellationToken.None, fetch), initial.Version);
+        Equal(requests.Count, 1);
+        Equal(requests[0], null);
+        var installed = Path.GetDirectoryName(UpdateCore.LauncherPath(root, initial.Version));
+        var damaged = Path.Combine(installed, "resources", "app.asar");
+        var wrong = File.ReadAllBytes(damaged);
+        wrong[0] ^= 1;
+        File.WriteAllBytes(damaged, wrong);
+        File.Delete(Path.Combine(installed, "bundle", "game", "libunwind.dll"));
+        File.WriteAllText(Path.Combine(installed, "locales-extra.pak"), "obsolete");
+
+        requests.Clear();
+        var update = RangedPackage(new Version("1.4.4"), out archive);
+        long received = -1, total = -1;
+        Equal(UpdateCore.InstallDownload(root, update, (done, size) => { received = done; total = size; },
+            CancellationToken.None, fetch), update.Version);
+        var expected = new[] { "bundle/game/atlas-client.exe", "resources/app.asar", "bundle/game/libunwind.dll" };
+        Equal(requests.Count, expected.Length);
+        foreach (var path in expected) Equal(requests.Contains(update.Files[path].zip), true);
+        Equal(received, requests.Sum(range => range.size));
+        Equal(total < update.Size, true);
+        var folder = Path.GetDirectoryName(UpdateCore.LauncherPath(root, update.Version));
+        Equal(File.Exists(Path.Combine(folder, "locales-extra.pak")), false);
+        foreach (var file in update.Files.Values)
+            Equal(Hash(File.ReadAllBytes(Path.Combine(folder, file.path))), file.sha256);
+
+        requests.Clear();
+        var next = RangedPackage(new Version("1.4.5"), out archive);
+        using (var cancellation = new CancellationTokenSource())
+        {
+            Rejects<OperationCanceledException>(() => UpdateCore.InstallDownload(root, next, null, cancellation.Token,
+                (range, read) => { cancellation.Cancel(); fetch(range, read); }));
+        }
+        Equal(UpdateCore.ReadInstalledVersion(root), update.Version);
+        Equal(Directory.GetDirectories(Path.Combine(root, "versions"), ".staging-*").Length, 0);
+
+        requests.Clear();
+        Equal(UpdateCore.InstallDownload(root, next, null, CancellationToken.None, (range, read) =>
+        {
+            if (range != null)
+            {
+                requests.Add(range);
+                throw new WebException("Test CDN ignored Range");
+            }
+            fetch(null, read);
+        }), next.Version);
+        Equal(requests.Count, 2);
+        Equal(requests[0], next.Files["bundle/game/atlas-client.exe"].zip);
+        Equal(requests[1], null);
+        Equal(Directory.GetDirectories(Path.Combine(root, "versions"), ".staging-*").Length, 0);
+        Console.WriteLine("Incremental bootstrap transferred only " + total + " of " + update.Size +
+            " bytes when the game file changed and two files needed repair.");
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
         var work=args[0];
+        TestIncremental(Path.Combine(work, "ranged"));
         var root=Path.Combine(work,"inst");
         Directory.CreateDirectory(Path.Combine(root,"data"));
         Directory.CreateDirectory(Path.Combine(root,"runtime"));

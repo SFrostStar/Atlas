@@ -2,6 +2,8 @@
 //! in front, cycled by F5), the detached camera (`Camera.setup` with
 //! `getMaxZoom`), and the local player drawn as a model: in third person
 //! and in the inventory (`InventoryScreen.extractEntityInInventoryFollowsMouse`).
+mod nea;
+
 use super::{Game, Screen, native_mob_draw::NativePlayerRender, shoulders::shoulder_variants};
 use atlas_client::{
     blocks::BlockFacts,
@@ -656,6 +658,7 @@ impl Game<'_> {
         m.extra.swing_right_arm = swing_right_arm;
         m.extra.swing_stab = self.swing.current.is_some_and(|c| c.animation.kind == 2);
         m.hurt_time = hurt;
+        self.tick_nea_players();
     }
     /// `Entity.turn` for the player, by the mouse, a pad, the arrow keys or an
     /// agent's `turn`.
@@ -889,6 +892,8 @@ impl Game<'_> {
         // `extractEntityInInventory` divides the size by the entity's scale: the
         // preview is the same size whatever the player's scale.
         m.extra.model_scale = 0.0;
+        // NEA's live world yaw would override the preview's cursor-facing yaw.
+        m.extra.nea = None;
         // The render state: still, facing out, the head toward the cursor.
         m.previous = m.position;
         m.body_yaw = 180.0 + x_angle * 20.0;

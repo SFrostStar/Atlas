@@ -285,6 +285,9 @@ pub fn walk_position(m: &Mob, alpha: f32) -> f32 {
 /// the rider of a living vehicle is drawn from the vehicle's body and its own
 /// head, any other mob from its own body.
 pub fn body_rot(m: &Mob, alpha: f32) -> f32 {
+    if !m.extra.passenger && let Some(nea) = &m.extra.nea {
+        return nea.body_yaw(alpha);
+    }
     match m.extra.vehicle_body.filter(|v| m.extra.mount == Some(v.0)) {
         Some((_, before, now)) => {
             let head = m.previous_head_yaw + wrap(m.head_yaw - m.previous_head_yaw) * alpha;
@@ -315,7 +318,11 @@ pub fn state(m: &Mob, alpha: f32) -> State {
             0.0
         },
         age: m.age as f32 + alpha,
-        y_rot: wrap(head - body),
+        y_rot: if m.extra.nea.as_ref().is_some_and(|nea| nea.rotating_to_ladder()) {
+            wrap(head - body).clamp(-90.0, 90.0)
+        } else {
+            wrap(head - body)
+        },
         x_rot: m.previous_head_pitch + (m.head_pitch - m.previous_head_pitch) * alpha,
         swing,
         baby: m.is_baby(),
@@ -968,6 +975,14 @@ fn vanilla_setup(
                     ArmPose::Spear
                 } else if using_off && m.extra.blocking {
                     ArmPose::Block
+                } else if m.extra.nea.is_some() && using_off && m.extra.off_hand.as_deref() == Some("minecraft:bow") {
+                    ArmPose::Bow
+                } else if m.extra.nea.is_some() && using_off && m.extra.off_hand.as_deref() == Some("minecraft:trident") {
+                    ArmPose::ThrowTrident
+                } else if m.extra.nea.as_ref().is_some_and(|nea| nea.loaded_crossbow(true)) && !using_main && s.swing == 0.0 {
+                    ArmPose::CrossbowHold
+                } else if m.extra.nea.is_some() && using_off && m.extra.off_hand.as_deref() == Some("minecraft:crossbow") {
+                    ArmPose::CrossbowCharge
                 } else if using_off && m.extra.off_hand.as_deref() == Some("minecraft:spyglass") {
                     ArmPose::Spyglass
                 } else if using_off && m.extra.off_hand.as_deref() == Some("minecraft:goat_horn") {
@@ -992,7 +1007,7 @@ fn vanilla_setup(
                 h.fly_speed_scale =
                     (((v.x * v.x + v.y * v.y + v.z * v.z) as f32 / 0.2).powi(3)).max(1.0);
             }
-            h.crouching = m.extra.crouching;
+            h.crouching = m.extra.crouching && !m.extra.nea.as_ref().is_some_and(|nea| nea.standing_on_ladder());
             h.passenger = m.extra.passenger;
             h.swim = m.extra.swim.amount(s.partial);
             h.using_item = m.extra.using_item > 0;
@@ -1012,6 +1027,7 @@ fn vanilla_setup(
             }
             humanoid(p, s, &h);
             if player {
+                super::nea::apply(m, p, s);
                 player_model_visibility(p, m.extra.hidden_model_parts, m.extra.spectator);
             }
             if m.ai.aggressive && !bow {

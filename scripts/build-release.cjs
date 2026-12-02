@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { getRawHeader, extractFile } = require('@electron/asar');
-const { allowedFile, hashFile, guard, version, REQUIRED, REPOSITORY, LIMITS } = require('../lib/release-updater.cjs');
+const { allowedFile, hashFile, guard, version, zipEntries, REQUIRED, REPOSITORY, LIMITS } = require('../lib/release-updater.cjs');
 const { SOURCE_LIMITS } = require('../lib/native-source.cjs');
 
 const USAGE = 'Usage: node scripts/build-release.cjs <flat-portable-directory> <new-output-directory> [--bootstrap]';
@@ -64,7 +64,20 @@ async function buildRelease(portable, output, releaseVersion = require('../packa
       const config = JSON.parse((await fs.promises.readFile(path.join(portable, name), 'utf8')).replace(/^\uFEFF/, ''));
       if (config.version !== releaseVersion) throw new Error(`Release version does not match ${name}.`);
     }
-    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'Build-Bootstrap.ps1'), '-OutputDirectory', stable], { windowsHide: true, stdio: 'inherit' });
+    const app = path.join(portable, 'resources', 'app.asar');
+    if (Object.hasOwn(getRawHeader(app).header.files, 'atlas-bootstrap.exe')) {
+      const binary = extractFile(app, 'atlas-bootstrap.exe');
+      const bundledVersion = JSON.parse(extractFile(app, 'package.json').toString('utf8')).version;
+      if (bundledVersion !== releaseVersion || binary.length < 2 || binary.length > 50_000_000
+        || binary[0] !== 0x4d || binary[1] !== 0x5a) {
+        throw new Error('Invalid launcher bootstrap executable.');
+      }
+      await fs.promises.mkdir(stable, { recursive: true });
+      await fs.promises.writeFile(path.join(stable, 'Atlas-Launcher.exe'), binary, { flag: 'wx' });
+    } else {
+      execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+        path.join(__dirname, 'Build-Bootstrap.ps1'), '-OutputDirectory', stable], { windowsHide: true, stdio: 'inherit' });
+    }
   }
   await fs.promises.mkdir(payload, { recursive: true });
   const archiveName = `Atlas-${releaseVersion}-Update.zip`, archive = path.join(payload, archiveName);
@@ -72,9 +85,15 @@ async function buildRelease(portable, output, releaseVersion = require('../packa
   execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'zip-release.ps1'), '-SourceDirectory', portable, '-ArchivePath', archive], { windowsHide: true, stdio: 'inherit' });
   const size = (await fs.promises.stat(archive)).size;
   if (size > LIMITS.archive) throw new Error('Release archive exceeds the updater download limit.');
+  const ranges = new Map((await zipEntries(archive, files)).map(entry => [entry.path, {
+    offset: entry.offset, size: entry.compressed, method: entry.method,
+  }]));
+  for (const file of files) file.zip = ranges.get(file.path);
   const manifest = { schema: 1, repository: REPOSITORY, platform: 'win32-x64', version: releaseVersion, tag, archive: { name: archiveName, size, sha256: await hashFile(archive) }, files };
   const manifestFile = path.join(payload, 'atlas-update.json');
-  await fs.promises.writeFile(manifestFile, JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
+  const manifestText = JSON.stringify(manifest, null, 2) + '\n';
+  if (Buffer.byteLength(manifestText) > LIMITS.json) throw new Error('Release manifest exceeds update limits.');
+  await fs.promises.writeFile(manifestFile, manifestText, { flag: 'wx' });
   const assets = [archive, manifestFile];
   if (nativeSource) {
     const target = path.join(payload, nativeSource.name);

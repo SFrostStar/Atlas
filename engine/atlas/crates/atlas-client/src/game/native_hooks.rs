@@ -2827,6 +2827,9 @@ impl Game<'_> {
         if self.atlas_totem_tweaks_enabled() {
             commands.extend(["totemTweaks", "simulatePop"]);
         }
+        if self.atlas_port_on("atlas-cit-reborn") {
+            commands.push("citreborn");
+        }
         mod_api::dispatch_commands(self, mod_api::mods(), commands);
     }
     /// Player FOV scale, after vanilla effects and before zoom and easing.

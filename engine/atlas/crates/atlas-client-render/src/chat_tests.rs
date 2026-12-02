@@ -86,7 +86,7 @@ fn clicked_suggestion_reports_the_actual_length_limited_input() {
     assert!(screen.take_suggestion_completion().is_none());
 }
 
-fn font() -> Font {
+pub(super) fn font() -> Font {
     // The missing-glyph metrics let these tests run without game assets.
     Font::load(
         Path::new("/nonexistent-atlas-chat-test-resources"),
@@ -114,6 +114,8 @@ fn add(chat: &mut Chat, font: &Font, content: Text) {
                 content,
                 tag: None,
                 message: "".into(),
+                patch_id: 0,
+                restored: false,
             },
         );
     }
@@ -125,13 +127,15 @@ fn smooth_chat_slides_a_line_in_and_can_hide_the_indicator() {
         smooth: true,
         ..Chat::default()
     };
-    chat.lines.push(Line {
+    chat.lines.push_back(Line {
         added: 0,
         content: Text::literal("hi"),
         tag: Some(std::sync::Arc::new(Tag::system_single_player(
             SYSTEM_INDICATOR,
         ))),
         message: "hi".into(),
+        patch_id: 0,
+        restored: false,
     });
     let text_alpha = |draws: &[GuiDraw]| {
         draws.iter().find_map(|d| match d {

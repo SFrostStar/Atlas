@@ -576,6 +576,7 @@ impl Game<'_> {
         handle.world_name = world_name;
         self.server_packs_world_pack(&folder);
         self.connect_local(pipe, &player)?;
+        self.chat_patches_session(&handle.world_name, false);
         if let Some(r) = self.remote.as_mut() {
             r.save_folder = Some(folder.clone());
             // `new LevelLoadTracker(newWorld ? 500L : 0L)`.

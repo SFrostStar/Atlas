@@ -137,6 +137,7 @@ struct CitDraw<'a> {
     textures: &'a GlintTextures,
     rules: &'a [Rule],
     millis: f32,
+    scroll_multiplier: f32,
 }
 
 /// The CIT glint layers over the item's clipped faces (`fans`, in draw order), bottom first:
@@ -157,7 +158,8 @@ fn emit_cit(batch: &mut HudBatch, fans: &[Vec<Point>], cit: CitDraw) {
         }
         let glint = &cit.rules[layer.rule].glint;
         let color = vertex_color(slot, intensity);
-        let uv = |v: Point| layer_uv(v.cit_uv, cit.millis, glint.speed, glint.rotation, 8.0);
+        let speed = glint.speed * cit.scroll_multiplier;
+        let uv = |v: Point| layer_uv(v.cit_uv, cit.millis, speed, glint.rotation, 8.0);
         let start = batch.vertices.len();
         for fan in fans {
             for k in 1..fan.len().saturating_sub(1) {
@@ -371,6 +373,7 @@ fn draw_now(
         textures: &models.glint_textures,
         rules: &models.rules.rules,
         millis: time * 1000.0,
+        scroll_multiplier: models.rules.scroll_multiplier(),
     });
     draw_quads_with(&quads, lights, batch, rect, glint.as_ref(), cit);
 }
@@ -726,6 +729,7 @@ mod tests {
             textures: &textures,
             rules: &rules,
             millis: 0.0,
+            scroll_multiplier: 1.0,
         };
         let mut batch = HudBatch::new([320, 240]);
         batch.glint_alpha = 0.5;

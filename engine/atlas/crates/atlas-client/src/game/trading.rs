@@ -19,7 +19,7 @@ use atlas_client::{
 };
 
 /// The merchant screen is 100 px wider than the 176-px menus it shares an origin with.
-const SHIFT: f32 = -50.0;
+pub(super) const SHIFT: f32 = -50.0;
 const GREY: u32 = 0xFF40_4040;
 
 pub(super) struct MerchantState {
@@ -115,10 +115,7 @@ impl merchant::MapMaker for GameMaps<'_> {
                         "z",
                         atlas_world::nbt::Tag::Double(f64::from(at[2]).to_bits()),
                     ),
-                    (
-                        "rotation",
-                        atlas_world::nbt::Tag::Float(180.0f32.to_bits()),
-                    ),
+                    ("rotation", atlas_world::nbt::Tag::Float(180.0f32.to_bits())),
                 ]),
             )]),
         ));
@@ -380,7 +377,8 @@ impl Game<'_> {
             name,
         });
     }
-    fn open_merchant_state(&mut self, state: MerchantState) {
+    fn open_merchant_state(&mut self, mut state: MerchantState) {
+        self.item_scroller_merchant_open(&mut state);
         let mut s = Station::new_kind(Kind::Merchant, [0, 0, 0]);
         s.merchant = Some(Box::new(state));
         self.station = Some(s);
@@ -500,7 +498,7 @@ impl Game<'_> {
         }
     }
     /// `MerchantMenu.tryMoveItems` for the selected offer (the select trade packet).
-    fn try_move_items(&mut self, index: usize) {
+    pub(super) fn try_move_items(&mut self, index: usize) {
         if self.remote.is_some() {
             // ServerboundSelectTradePacket; the server moves the items.
             if let Some(m) = self.station.as_mut().and_then(|s| s.merchant.as_mut()) {
@@ -526,15 +524,27 @@ impl Game<'_> {
         if m.dragging {
             return true;
         }
+        let scroll = m.scroll;
         for i in 0..7 {
             let (x, y) = (5.0 + SHIFT, 18.0 + 20.0 * i as f32);
             if local.0 >= x
                 && local.0 < x + 88.0
                 && local.1 >= y
                 && local.1 < y + 20.0
-                && i + m.scroll < m.session.offers.len()
+                && i + scroll < m.session.offers.len()
             {
-                let index = i + m.scroll;
+                let Some(index) = self
+                    .station
+                    .as_ref()
+                    .and_then(|s| s.merchant.as_ref())
+                    .and_then(|m| {
+                        self.item_scroller_trade_order(&m.session.offers)
+                            .get(i + scroll)
+                            .copied()
+                    })
+                else {
+                    return false;
+                };
                 if let Some(m) = self.station.as_mut().and_then(|s| s.merchant.as_mut()) {
                     m.focused = Some(i);
                 }
@@ -559,11 +569,11 @@ impl Game<'_> {
             return false;
         };
         // Buttons past the last offer are hidden, and a hidden button is inactive.
-        let Some(index) = m
-            .focused
-            .map(|row| row + m.scroll)
-            .filter(|&index| index < m.session.offers.len())
-        else {
+        let Some(index) = m.focused.map(|row| row + m.scroll).and_then(|row| {
+            self.item_scroller_trade_order(&m.session.offers)
+                .get(row)
+                .copied()
+        }) else {
             return false;
         };
         self.audio
@@ -629,6 +639,7 @@ impl Game<'_> {
             m.dragging,
         );
         let offers = m.session.offers.clone();
+        let order = self.item_scroller_trade_order(&offers);
         let costs: Vec<ItemStack> = offers.iter().map(|o| o.cost_a(self.items())).collect();
         self.render_transparent_background("merchant", batch);
         let atlas = &self.gui.atlas;
@@ -748,7 +759,8 @@ impl Game<'_> {
         }
         // Offer buttons.
         let mut tooltip: Option<ItemStack> = None;
-        for (row, (index, offer)) in offers.iter().enumerate().skip(scroll).take(7).enumerate() {
+        for (row, index) in order.into_iter().skip(scroll).take(7).enumerate() {
+            let offer = &offers[index];
             let (bx, by) = (ox + SHIFT + 5.0, oy + 18.0 + 20.0 * row as f32);
             let hover = local.0 >= 5.0 + SHIFT
                 && local.0 < 93.0 + SHIFT

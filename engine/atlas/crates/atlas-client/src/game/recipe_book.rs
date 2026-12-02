@@ -1010,6 +1010,32 @@ impl Game<'_> {
         self.recipe_ui.overlay = None;
         self.place_recipe(BookType::Crafting, entry_index, false);
     }
+    /// Item Scroller's recipe-book shortcut transfers a known matching result.
+    pub(super) fn item_scroller_recipe_id(&mut self, result: &ItemStack) -> Option<i32> {
+        self.ensure_book();
+        self.sync_client_book();
+        let displays = self.known_displays();
+        let expected = self
+            .craft_recipe()
+            .map(|(id, _)| atlas_client::crafting::qualified(&id));
+        self.recipe_ui
+            .book
+            .as_ref()?
+            .entries
+            .iter()
+            .find(|entry| {
+                displays.contains(&entry.display_id)
+                    && expected
+                        .as_ref()
+                        .is_none_or(|id| &atlas_client::crafting::qualified(&entry.id) == id)
+                    && entry
+                        .results()
+                        .iter()
+                        .any(|stack| stack.same_item_same_components(result))
+            })
+            .map(|entry| entry.display_id)
+    }
+
     /// The recipe book's buttons a controller can focus: the book button,
     /// recipes, page arrows, the craftable filter and the tabs (GUI pixels;
     /// the search box registers itself as a field).

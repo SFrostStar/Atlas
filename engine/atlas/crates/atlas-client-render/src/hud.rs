@@ -432,9 +432,13 @@ fn wrap_border((name, w, h, data): &PackedImage) -> PackedImage {
 fn cit_sprites(
     root: &Path,
     packed: &[PackedImage],
+    profile: Option<&Path>,
 ) -> Vec<(PackedImage, Option<TextureFlags>, bool)> {
     let have: HashSet<&str> = packed.iter().map(|i| i.0.as_str()).collect();
-    let rules = crate::cit::load_rules(root);
+    let rules = profile.map_or_else(
+        || crate::cit::load_rules(root),
+        |home| crate::cit::CitRules::load_for_profile(root, home).rules,
+    );
     let mut ids = crate::cit_assets::item_sprites(&rules);
     if !rules.is_empty() {
         let models = crate::cit_assets::load_models(root, &rules);
@@ -887,14 +891,19 @@ impl HudAtlas {
     /// The atlas of a resource root that layers packs over `defaults` (the
     /// game's own resources), whose textures give the sprites' GUI sizes.
     pub fn build_over(root: &Path, defaults: &Path) -> Result<Self> {
-        Self::build_over_with_image(root, defaults, false)
+        Self::build_over_with_image(root, defaults, false, None)
     }
     /// The atlas above, with a slot for a native mod's own image
     /// (`atlas/modimage`) only when `mod_image` says a mod is loaded that
     /// draws one: the slot costs 4 MiB of pixels, so a game without native
     /// mods holds none of them.
-    pub fn build_over_with_image(root: &Path, defaults: &Path, mod_image: bool) -> Result<Self> {
-        let mut atlas = Self::pack(root, defaults, WALKED_TEXTURE_FOLDERS, true, mod_image)?;
+    pub fn build_over_with_image(
+        root: &Path,
+        defaults: &Path,
+        mod_image: bool,
+        profile: Option<&Path>,
+    ) -> Result<Self> {
+        let mut atlas = Self::pack(root, defaults, WALKED_TEXTURE_FOLDERS, true, mod_image, profile)?;
         pack_text::load_shaders(&mut atlas, root, defaults);
         atlas.sprite_modifiers = std::sync::Arc::new(sprite_modifiers::SpriteModifiers::read(
             root,
@@ -1141,6 +1150,7 @@ impl HudAtlas {
         folders: &[&str],
         full: bool,
         mod_image: bool,
+        profile: Option<&Path>,
     ) -> Result<Self> {
         let textures = root.join("assets/minecraft/textures");
         let default_textures =
@@ -1394,7 +1404,7 @@ impl HudAtlas {
             let (more, more_animated) = atlas_sprites(root, &images);
             images.extend(more);
             animated.extend(more_animated);
-            for (image, image_flags, is_animated) in cit_sprites(root, &images) {
+            for (image, image_flags, is_animated) in cit_sprites(root, &images, profile) {
                 cit_names.insert(image.0.clone());
                 if let Some(f) = image_flags {
                     flags.insert(image.0.clone(), f);
@@ -1417,6 +1427,7 @@ impl HudAtlas {
         for (name, png) in crate::atlas::images()
             .into_iter()
             .chain(crate::atlas::mod_menu::images())
+            .chain(crate::chat::PATCH_IMAGES)
         {
             let (w, h, pixels) = decode_bytes(png)?;
             images.push((name.into(), w, h, pixels));
@@ -3176,7 +3187,7 @@ mod tests {
         let root = Path::new("/nonexistent/atlas-test-assets");
         let plain = HudAtlas::build(root).unwrap();
         assert!(!plain.sprites.contains_key(MOD_IMAGE_SPRITE));
-        let with_mod = HudAtlas::build_over_with_image(root, root, true).unwrap();
+        let with_mod = HudAtlas::build_over_with_image(root, root, true, None).unwrap();
         assert!(with_mod.sprites.contains_key(MOD_IMAGE_SPRITE));
     }
 
@@ -4018,7 +4029,7 @@ texture=wide",
         write_strip(&cit.join("wide.png"), 1040, 1040, &[[1, 1, 1, 255]], None);
         // Vanilla's stick is already packed when the CIT pass runs.
         let stick = ("item/stick".to_owned(), 16, 16, vec![0; 16 * 16 * 4]);
-        let added = cit_sprites(&root, &[stick]);
+        let added = cit_sprites(&root, &[stick], None);
         let names: Vec<_> = added.iter().map(|(image, _, _)| image.0.as_str()).collect();
         assert_eq!(names, ["atlas_cit:minecraft/optifine/cit/b"]);
         // And the atlas still builds around the broken and the too-wide texture.
@@ -4048,7 +4059,7 @@ texture=wide",
         header.extend(20000u32.to_be_bytes());
         fs::write(cit.join("a.png"), header).unwrap();
         write_strip(&cit.join("b.png"), 2, 2, &[[4, 5, 6, 255]], None);
-        let added = cit_sprites(&root, &[]);
+        let added = cit_sprites(&root, &[], None);
         let _ = fs::remove_dir_all(&root);
         let names: Vec<_> = added.iter().map(|(i, _, _)| i.0.as_str()).collect();
         assert_eq!(names, ["atlas_cit:minecraft/optifine/cit/b"]);
@@ -4061,7 +4072,7 @@ texture=wide",
         write_strip(&cit.join("a.png"), 1104, 16, &[[9, 9, 9, 255]], None);
         let mcmeta = r#"{"animation":{"width":16,"height":16}}"#;
         fs::write(cit.join("a.png.mcmeta"), mcmeta).unwrap();
-        let added = cit_sprites(&root, &[]);
+        let added = cit_sprites(&root, &[], None);
         let _ = fs::remove_dir_all(&root);
         let sizes: Vec<_> = added.iter().map(|(i, _, _)| (i.1, i.2)).collect();
         assert_eq!(sizes, [(16, 16)]);

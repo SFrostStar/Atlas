@@ -762,11 +762,15 @@ pub(crate) fn build_overlay_uncached(
     let mut files: BTreeMap<String, (usize, Provided)> = BTreeMap::new();
     // Every pack's copy of the files vanilla reads as a resource stack.
     let mut stacks: BTreeMap<String, Vec<(usize, Provided)>> = BTreeMap::new();
+    let mut cit_globals = Vec::new();
     for (i, p) in packs.iter().enumerate() {
         // A pack's filter hides what the packs below it provide.
         files.retain(|name, _| !p.filter.iter().any(|f| f.blocks(name)));
         stacks.retain(|name, _| !p.filter.iter().any(|f| f.blocks(name)));
         for (name, provided) in pack_files(p)? {
+            if crate::cit::reborn::global_path(&name).is_some() {
+                cit_globals.push((i, name.clone(), provided.clone()));
+            }
             if merge_kind(&name).is_some() {
                 stacks
                     .entry(name.clone())
@@ -923,7 +927,47 @@ pub(crate) fn build_overlay_uncached(
         // What was unpacked before the budget ran out goes too, not only the marker.
         let _ = fs::remove_dir_all(out);
     }
-    extracted
+    extracted?;
+    write_cit_index(vanilla, out, packs, &files, &zips, cit_globals, dependencies)
+}
+
+fn write_cit_index(
+    base: &Path,
+    root: &Path,
+    packs: &[Pack],
+    files: &BTreeMap<String, (usize, Provided)>,
+    zips: &[Option<Zip>],
+    mut globals: Vec<(usize, String, Provided)>,
+    dependencies: &mut cache::Dependencies,
+) -> io::Result<()> {
+    use crate::cit::reborn::{MAX_PROPERTIES, PackIndex, global_path, is_rule_path, read_limited};
+    let mut index = PackIndex::from_base(base);
+    globals.sort_by(|(a, a_path, _), (b, b_path, _)| {
+        a.cmp(b)
+            .then_with(|| global_path(a_path).cmp(&global_path(b_path)))
+    });
+    for (owner, _, (source, inner)) in globals {
+        let bytes = match source {
+            Some(path) => {
+                dependencies.file(&path);
+                read_limited(&path, MAX_PROPERTIES)
+            }
+            None => zips[owner].as_ref().and_then(|zip| {
+                let budget = std::sync::atomic::AtomicU64::new(MAX_PROPERTIES);
+                let mut bytes = Vec::new();
+                zip.copy_to(&inner, &mut bytes, &budget).ok().map(|_| bytes)
+            }),
+        };
+        if let Some(bytes) = bytes {
+            index.add_globals(&packs[owner].id, &bytes);
+        }
+    }
+    for (path, (owner, _)) in files {
+        if is_rule_path(path) {
+            index.set_owner(path, &packs[*owner].id);
+        }
+    }
+    index.save(root)
 }
 /// `SingleFile` with a `sprite`: the atlas holds the resource's pixels, and the resource's
 /// `.mcmeta`, under the sprite's id. Every other sprite of the blocks and items atlases is its

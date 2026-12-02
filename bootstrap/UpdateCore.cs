@@ -86,6 +86,14 @@ internal static class UpdateCore
         public string path { get; set; }
         public long size { get; set; }
         public string sha256 { get; set; }
+        public ZipRange zip { get; set; }
+    }
+
+    internal sealed class ZipRange
+    {
+        public long offset { get; set; }
+        public long size { get; set; }
+        public int method { get; set; }
     }
 
     private sealed class Manifest
@@ -214,38 +222,160 @@ internal static class UpdateCore
             if (file == null || !AllowedFile(file.path) || file.size < 0 || file.size > FileLimit
                 || file.sha256 == null || !Sha256.IsMatch(file.sha256) || !names.Add(file.path))
                 throw new InvalidDataException("Invalid Atlas update inventory.");
+            if (file.zip != null && (file.zip.offset < 30 || file.zip.size < 0
+                || file.zip.size > size || file.zip.offset > size - file.zip.size
+                || (file.zip.method != 0 && file.zip.method != 8)
+                || (file.zip.method == 0 && file.zip.size != file.size)
+                || (file.zip.size == 0 && file.size != 0)))
+                throw new InvalidDataException("Invalid Atlas update ZIP range.");
             files.Add(file.path, file);
             total += file.size;
         }
         if (total > TotalLimit || RequiredFiles.Any(file => !files.ContainsKey(file)))
             throw new InvalidDataException("Incomplete or excessive Atlas update payload.");
+        long previousEnd = 0;
+        foreach (var range in files.Values.Select(file => file.zip)
+            .Where(zip => zip != null && zip.size > 0).OrderBy(zip => zip.offset))
+        {
+            if (range.offset < previousEnd) throw new InvalidDataException("Overlapping Atlas update ZIP ranges.");
+            previousEnd = range.offset + range.size;
+        }
         return new Update(version, archive, size, hash, files);
     }
 
     internal static Task<Version> InstallAsync(string root, Update update, Action<long, long> progress, CancellationToken cancellation)
     {
-        return Task.Run(() =>
-        {
-            var versions = Guard(Path.Combine(root, "versions"));
-            Directory.CreateDirectory(versions);
-            var staging = Guard(Path.Combine(versions, ".staging-" + Guid.NewGuid().ToString("N")));
-            Directory.CreateDirectory(staging);
-            try
+        return Task.Run(() => InstallDownload(root, update, progress, cancellation, (range, read) =>
+            Request(update.Archive, cancellation, input =>
             {
-                var archive = Path.Combine(staging, "package.zip");
-                Request(update.Archive, cancellation, input =>
+                read(input);
+                return true;
+            }, range, update.Size)), cancellation);
+    }
+
+    internal static Version InstallDownload(string root, Update update, Action<long, long> progress,
+        CancellationToken cancellation, Action<ZipRange, Action<Stream>> fetch)
+    {
+        if (update.Files.Values.All(file => file.zip != null))
+        {
+            var reused = InstallVersion(root, update, cancellation, (staging, active) => active != null
+                && PopulateChangedFiles(Path.GetDirectoryName(LauncherPath(root, active)), staging, update,
+                    progress, cancellation, fetch));
+            if (reused != null) return reused;
+        }
+
+        var versions = Guard(Path.Combine(root, "versions"));
+        Directory.CreateDirectory(versions);
+        var download = Guard(Path.Combine(versions, ".staging-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(download);
+        try
+        {
+            var archive = Path.Combine(download, "package.zip");
+            if (progress != null) progress(0, update.Size);
+            fetch(null, input =>
+            {
+                using (var output = NewFile(archive))
+                    Verify(Copy(input, output, update.Size, cancellation, progress), update.Size, update.Hash);
+            });
+            return InstallArchive(root, update, archive, cancellation);
+        }
+        finally { CleanStaging(versions, download); }
+    }
+
+    private static bool PopulateChangedFiles(string current, string staging, Update update,
+        Action<long, long> progress, CancellationToken cancellation, Action<ZipRange, Action<Stream>> fetch)
+    {
+        var changed = new List<PackageFile>();
+        foreach (var file in update.Files.Values)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (!ReuseInstalledFile(current, staging, file, cancellation))
+                changed.Add(file);
+        }
+
+        // A complete package takes one request when none of the old files can be reused.
+        if (changed.Count == update.Files.Count) return false;
+
+        var total = changed.Sum(file => file.zip.size);
+        long downloaded = 0;
+        if (progress != null) progress(0, total);
+        try
+        {
+            foreach (var file in changed)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var target = PayloadPath(staging, file);
+                Directory.CreateDirectory(WindowsPath(Path.GetDirectoryName(target)));
+                Action<Stream> write = input =>
                 {
-                    using (var output = NewFile(archive))
-                        Verify(Copy(input, output, update.Size, cancellation, progress), update.Size, update.Hash);
-                    return true;
-                });
-                return InstallArchive(root, update, archive, cancellation);
+                    Action<long, long> report = null;
+                    if (progress != null && file.size != 0)
+                        report = (done, _) => progress(downloaded + done * file.zip.size / file.size, total);
+                    using (var output = NewFile(target))
+                    {
+                        if (file.zip.method == 8 && file.zip.size != 0)
+                        {
+                            using (var data = new DeflateStream(input, CompressionMode.Decompress, true))
+                                Verify(Copy(data, output, file.size, cancellation, report), file.size, file.sha256);
+                        }
+                        else
+                            Verify(Copy(input, output, file.size, cancellation, report), file.size, file.sha256);
+                    }
+                };
+                if (file.zip.size == 0) write(Stream.Null);
+                else fetch(file.zip, write);
+                downloaded += file.zip.size;
             }
-            finally { CleanStaging(versions, staging); }
-        }, cancellation);
+        }
+        catch (WebException) { cancellation.ThrowIfCancellationRequested(); return false; }
+        catch (InvalidDataException) { cancellation.ThrowIfCancellationRequested(); return false; }
+
+        if (progress != null) progress(total, total);
+        return true;
+    }
+
+    private static bool ReuseInstalledFile(string current, string staging, PackageFile file, CancellationToken cancellation)
+    {
+        FileStream input;
+        try { input = File.OpenRead(WindowsPath(PayloadPath(current, file))); }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+
+        using (input)
+        {
+            if (input.Length != file.size) return false;
+            var target = PayloadPath(staging, file);
+            Directory.CreateDirectory(WindowsPath(Path.GetDirectoryName(target)));
+            CopyResult copy;
+            using (var output = NewFile(target))
+                copy = Copy(input, output, file.size, cancellation, null);
+            if (copy.Size == file.size && copy.Hash == file.sha256) return true;
+            File.Delete(WindowsPath(target));
+            return false;
+        }
+    }
+
+    private static string PayloadPath(string folder, PackageFile file)
+    {
+        return GuardPath(folder, Path.Combine(folder, file.path.Replace('/', Path.DirectorySeparatorChar)));
     }
 
     internal static Version InstallArchive(string root, Update update, string archive, CancellationToken cancellation)
+    {
+        return InstallVersion(root, update, cancellation, (staging, _) =>
+        {
+            using (var input = File.OpenRead(archive))
+            {
+                Verify(Copy(input, Stream.Null, update.Size, cancellation, null), update.Size, update.Hash);
+                input.Position = 0;
+                Extract(input, staging, update, cancellation);
+            }
+            return true;
+        });
+    }
+
+    private static Version InstallVersion(string root, Update update, CancellationToken cancellation,
+        Func<string, Version, bool> populate)
     {
         var versions = Guard(Path.Combine(root, "versions"));
         Directory.CreateDirectory(versions);
@@ -259,13 +389,7 @@ internal static class UpdateCore
             Directory.CreateDirectory(staging);
             try
             {
-                using (var input = File.OpenRead(archive))
-                {
-                    Verify(Copy(input, Stream.Null, update.Size, cancellation, null), update.Size, update.Hash);
-                    input.Position = 0;
-                    Extract(input, staging, update, cancellation);
-                }
-
+                if (!populate(staging, active)) return null;
                 cancellation.ThrowIfCancellationRequested();
                 if (Directory.Exists(final))
                 {
@@ -298,7 +422,7 @@ internal static class UpdateCore
                     || entry.Length != file.size || (entry.ExternalAttributes & 0x400) != 0
                     || ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000)
                     throw new InvalidDataException("Unsafe or unexpected file in the Atlas ZIP.");
-                var target = Guard(Path.Combine(staging, file.path.Replace('/', Path.DirectorySeparatorChar)));
+                var target = PayloadPath(staging, file);
                 Directory.CreateDirectory(WindowsPath(Path.GetDirectoryName(target)));
                 using (var source = entry.Open())
                 using (var output = NewFile(target))
@@ -461,7 +585,8 @@ internal static class UpdateCore
         });
     }
 
-    private static T Request<T>(Uri uri, CancellationToken cancellation, Func<Stream, T> read)
+    private static T Request<T>(Uri uri, CancellationToken cancellation, Func<Stream, T> read,
+        ZipRange range = null, long archiveSize = 0)
     {
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         for (var redirects = 0; redirects < 6; redirects++)
@@ -473,6 +598,7 @@ internal static class UpdateCore
             request.AllowAutoRedirect = false;
             request.Timeout = 15000;
             request.ReadWriteTimeout = 30000;
+            if (range != null) request.AddRange(range.offset, range.offset + range.size - 1);
             using (cancellation.Register(request.Abort))
             {
                 try
@@ -489,7 +615,18 @@ internal static class UpdateCore
                             uri = TrustedUri(redirected);
                             continue;
                         }
-                        if (status != 200) throw new WebException("Atlas update request returned HTTP " + status + ".");
+                        if (range == null)
+                        {
+                            if (status != 200) throw new WebException("Atlas update request returned HTTP " + status + ".");
+                        }
+                        else
+                        {
+                            var expected = string.Format(CultureInfo.InvariantCulture, "bytes {0}-{1}/{2}",
+                                range.offset, range.offset + range.size - 1, archiveSize);
+                            if (status != 206 || response.ContentLength != range.size
+                                || response.Headers["Content-Range"] != expected)
+                                throw new WebException("GitHub did not return the requested Atlas ZIP range.");
+                        }
                         using (var stream = response.GetResponseStream()) return read(stream);
                     }
                 }

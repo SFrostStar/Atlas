@@ -14,6 +14,7 @@ const { resolveLauncherLayout } = require('../lib/portable-root.cjs');
 const { ModManager } = require('../lib/mod-manager.cjs');
 const { NativeMods } = require('../lib/native-mods.cjs');
 const { ReleaseUpdater, pruneUpdates } = require('../lib/release-updater.cjs');
+const { refreshBootstrap } = require('../lib/bootstrap-refresh.cjs');
 
 app.setName('Atlas Launcher');
 if (process.platform === 'win32') app.setAppUserModelId('Atlas.Launcher.Desktop');
@@ -44,9 +45,10 @@ const { projectRoot, bundleDirectory, bootstrapManaged = false } = layout;
 const startupDeadline = performance.timeOrigin + 1000;
 const guiTestRoot = !app.isPackaged && process.env.ATLAS_GUI_TEST;
 const guiTest = Boolean(guiTestRoot);
-if (guiTestRoot) {
-  if (!path.isAbsolute(guiTestRoot)) throw new Error('ATLAS_GUI_TEST requires an absolute test directory.');
-  const profile = path.join(guiTestRoot, 'profile');
+const isolatedRoot = guiTestRoot || (!app.isPackaged && process.env.ATLAS_DEV_PROFILE);
+if (isolatedRoot) {
+  if (!path.isAbsolute(isolatedRoot)) throw new Error('Atlas profile directory must be absolute.');
+  const profile = path.join(isolatedRoot, 'profile');
   fs.mkdirSync(profile, { recursive: true });
   app.setPath('userData', profile);
   app.setPath('sessionData', profile);
@@ -303,7 +305,7 @@ else {
     if (window) { window.show(); if (window.isMinimized()) window.restore(); window.focus(); }
   });
   app.whenReady().then(() => {
-    try { store = new LauncherStore(projectRoot, guiTest ? { dataRoot: path.join(guiTestRoot, 'data') } : undefined); }
+    try { store = new LauncherStore(projectRoot, isolatedRoot ? { dataRoot: path.join(isolatedRoot, 'data') } : undefined); }
     catch (error) { dialog.showErrorBox('Atlas Launcher', error.message); app.quit(); return; }
     try {
       const existingAccounts = fs.existsSync(path.join(store.dataRoot, 'accounts.json'));
@@ -416,6 +418,10 @@ else {
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', (event) => event.preventDefault());
     window.once('ready-to-show', () => {
+      if (bootstrapManaged) {
+        refreshBootstrap(projectRoot, launcherVersion, path.join(applicationRoot, 'atlas-bootstrap.exe'))
+          .catch(error => appendLog(error.message, 'warn'));
+      }
       painted = true;
       if (!handoff || rendered) showLauncher(Boolean(handoff));
     });

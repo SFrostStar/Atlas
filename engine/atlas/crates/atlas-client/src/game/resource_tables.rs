@@ -112,7 +112,7 @@ impl UiResources {
             });
             let mod_image = crate::game::mods::built_with_native_mods();
             let atlas = startup::time("ui.atlas", || {
-                HudAtlas::build_over_with_image(root, defaults, mod_image)
+                HudAtlas::build_over_with_image(root, defaults, mod_image, Some(&super::Game::game_dir()))
             });
             let panorama = panorama
                 .join()
@@ -149,9 +149,11 @@ impl PackResources {
             MeshTables::new(&assets, &render, facts, visibility)?
                 .with_polytone_colormaps(root, assets.registry),
         );
-        let item_renderer = atlas_client::item_render::ItemRenderer::load_with_library(
+        let item_renderer = atlas_client::item_render::ItemRenderer::load_for_client(
             root,
             render.model_library.clone(),
+            None,
+            &super::Game::game_dir(),
         )?;
         Ok(Self::assemble(
             root,

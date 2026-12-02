@@ -36,6 +36,7 @@ async function verify(scratch) {
     await ctl('command','tp @s 0 90 0 0 0');
     await ctl('command','fill -12 89 -12 12 89 12 minecraft:stone');
     await ctl('command','fill -12 90 -12 12 95 12 minecraft:air');
+    await ctl('command','tp @s 0.5 90 0.5 0 0');
     await ctl('command','gamemode survival');await delay(800);
     await ctl('key','c','down');await delay(1250);
     const base=await ctl('state');assert(Math.abs(base.client_zoom.factor-4)<0.02,'Zoomify initial factor');
@@ -52,10 +53,14 @@ async function verify(scratch) {
     await ctl('command','radar config');await delay(200);assert.equal((await ctl('state')).screen,'mod');await shot('02-radar-config');await closeScreens();checks.push('Radar editable settings');
     await ctl('command','gamma max');await delay(200);
     const gamma=JSON.parse(fs.readFileSync(path.join(home,'config/gammautils.json'),'utf8'));assert.equal(gamma.gamma.value,15);checks.push('GammaUtils commands/config');
-    await ctl('options','mods');await delay(200);const mods=await ctl('screen');await shot('03-mods');
-    assert(JSON.stringify(mods).includes('AppleSkin'));
-    await ctl('scroll-at','200','110','-40');await delay(200);const bottom=await ctl('screen');
-    assert(JSON.stringify(bottom).includes('Gamma Utils'));checks.push('Native mod catalog');
+    await ctl('options','mods');await shot('03-mods');
+    const missingMods=new Set(['AppleSkin','Gamma Utils','Not Enough Animations','Item Scroller','CIT Reborn','Chat Patches']);
+    for(let step=0;step<40&&missingMods.size;step++){
+      const {widgets}=await ctl('ui');
+      for(const widget of widgets)missingMods.delete(widget.label);
+      if(missingMods.size){await ctl('scroll-at','200','110','-2');await delay(110);}
+    }
+    assert.deepEqual([...missingMods],[],'Missing entries in the native mod catalog');checks.push('Native mod catalog');
     await closeScreens();await ctl('key','e','tap');await delay(200);await shot('04-inventory');await closeScreens();
   } catch (error) {
     if(log)console.error(log.slice(-3000));

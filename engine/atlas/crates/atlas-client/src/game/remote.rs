@@ -242,6 +242,7 @@ struct QueuedChat {
     narration: String,
     /// The player's UUID, 0 for disguised chat (`Util.NIL_UUID`).
     sender: u128,
+    timestamp: Option<i64>,
     /// The chat type's network ID (`ChatType.Bound.chatType`).
     chat_type: i32,
 }
@@ -1019,7 +1020,8 @@ impl Game<'_> {
             || (name.to_owned(), atlas_protocol::crypto::offline_uuid(name)),
             |a| (a.name.clone(), a.uuid),
         );
-        self.server_packs_connect(local.is_none().then_some(address), user);
+        let chat_online = local.is_none();
+        self.server_packs_connect(chat_online.then_some(address), user);
         let session = match local {
             Some(pipe) => Session::connect_local(
                 pipe,
@@ -1109,7 +1111,9 @@ impl Game<'_> {
         self.ui.registries = Default::default();
         self.build_registries();
         self.ui.registries.permission = 0;
-        self.ui.chat.clear();
+        if chat_online {
+            self.chat_patches_session(&atlas_client::net::shown_address(address), true);
+        }
         self.screen = Screen::Playing;
         self.title = None;
         self.dim = Dim::Overworld;
@@ -1359,7 +1363,7 @@ impl Game<'_> {
         self.ui.registries = Default::default();
         self.build_registries();
         self.ui.registries.permission = 0;
-        self.ui.chat.clear();
+        self.ui.chat.clear_visible();
         self.screen = Screen::Playing;
         self.title = None;
         self.dim = Dim::Overworld;
@@ -1519,6 +1523,7 @@ impl Game<'_> {
 
     /// Disconnect and return to the multiplayer screen (DisconnectedScreen).
     pub(super) fn leave_server(&mut self, reason: Option<String>) -> Result<()> {
+        self.ui.chat.save_patch_log();
         if reason.is_none() && self.integrated.as_ref().is_some_and(|s| !s.stopped()) {
             return self.begin_closing_save(false);
         }
@@ -1820,7 +1825,7 @@ impl Game<'_> {
         content: atlas_client::text::Text,
         source: atlas_client::chat::ChatSource,
     ) -> bool {
-        self.signed_chat_line(content, source, None, ChatTrust::Secure)
+        self.signed_chat_line(content, source, None, ChatTrust::Secure, (0, None))
     }
     /// `chat_line` of a player message, keeping its signature for a
     /// deletion (`GuiMessage.signature`).
@@ -1830,7 +1835,9 @@ impl Game<'_> {
         source: atlas_client::chat::ChatSource,
         signature: Option<Signature>,
         trust: ChatTrust,
+        sender: (u128, Option<i64>),
     ) -> bool {
+        self.sync_chat_patches();
         if !self.ui.chat.shows(source) {
             return false;
         }
@@ -1838,6 +1845,7 @@ impl Game<'_> {
         self.atlas_port_chat(&text, source);
         let focused = self.screen == Screen::Chat;
         if source == atlas_client::chat::ChatSource::Player {
+            self.ui.chat.set_patch_metadata(sender.0, sender.1);
             self.ui.chat.add_signed(
                 &self.gui.atlas,
                 content,
@@ -1912,6 +1920,7 @@ impl Game<'_> {
             trust: ChatTrust::Error,
             narration,
             sender: 0,
+            timestamp: None,
             chat_type: chat_type.chat_type,
         });
     }
@@ -1968,6 +1977,9 @@ impl Game<'_> {
     /// replaced (`ChatComponent.deleteMessage`). A signature the cache
     /// doesn't hold is an invalid packet.
     fn handle_delete_chat(&mut self, packed: &(i32, Option<Vec<u8>>)) -> Result<()> {
+        if self.ui.chat.patch_config().is_some_and(|config| config.chat_hide_packet) {
+            return Ok(());
+        }
         let Some(r) = self.remote.as_mut() else {
             return Ok(());
         };
@@ -2013,6 +2025,7 @@ impl Game<'_> {
             trust,
             narration,
             sender,
+            timestamp,
             chat_type,
         } = chat;
         // ChatListener.showMessageToPlayer: Only Show Secure Chat drops what is not secure.
@@ -2025,7 +2038,7 @@ impl Game<'_> {
             return false;
         }
         let source = atlas_client::chat::ChatSource::Player;
-        let shown = self.signed_chat_line(line, source, signature, trust);
+        let shown = self.signed_chat_line(line, source, signature, trust, (sender, timestamp));
         if shown && error {
             self.say_system_chat_queued(&atlas_client::text::Text::literal(&narration));
         } else if shown {
@@ -4072,7 +4085,10 @@ impl Game<'_> {
                                 Some(stack) => e.set_main_hand_stack(Some(stack)),
                                 None => e.set_main_hand(item),
                             },
-                            1 => e.off_hand = item,
+                            1 => match stack {
+                                Some(stack) => e.set_off_hand_stack(stack),
+                                None => e.set_off_hand(item),
+                            },
                             2 => {
                                 e.feet = item;
                                 e.armor[3] = stack;
@@ -5010,6 +5026,7 @@ impl Game<'_> {
                     trust,
                     narration,
                     sender: p.sender,
+                    timestamp: Some(p.timestamp),
                     chat_type: p.chat_type.chat_type,
                 });
             }
@@ -5025,6 +5042,7 @@ impl Game<'_> {
                     trust: ChatTrust::Secure,
                     narration,
                     sender: 0,
+                    timestamp: None,
                     chat_type: p.chat_type.chat_type,
                 });
             }
@@ -9866,6 +9884,9 @@ impl Game<'_> {
     /// engine doesn't model sends the clicks unpredicted. False when a click's
     /// slot isn't one of the menu's.
     pub(super) fn remote_menu_ops(&mut self, ops: &[(Option<usize>, i32, Input)]) -> bool {
+        if self.atlas_item_scroller_blocks_other_clicks() {
+            return true;
+        }
         // CrafterScreen.slotClicked: a slot toggle goes out before the click.
         if let [(Some(slot), button, input)] = ops {
             self.crafter_slot_clicked(*slot, *button, *input);
@@ -9911,6 +9932,9 @@ impl Game<'_> {
     /// the server (`broadcastChanges`), the answer the next step waits for.
     /// A prediction the server agrees with gets no answer at all.
     pub(super) fn remote_quick_move_unpredicted(&mut self, internal: usize) -> bool {
+        if self.atlas_item_scroller_blocks_other_clicks() {
+            return false;
+        }
         let (container, menu) = self.remote_menu();
         let Some(slot) = Self::menu_slot_index(&menu, internal) else {
             return false;
@@ -9923,6 +9947,9 @@ impl Game<'_> {
     /// A Shift double click on a server (`AbstractContainerScreen.mouseReleased`):
     /// a predicted QUICK_MOVE for every slot the engine moves, each sent.
     pub(super) fn remote_quick_move_all(&mut self, slot: usize, moved: &ItemStack) {
+        if self.atlas_item_scroller_blocks_other_clicks() {
+            return;
+        }
         let (container, _) = self.remote_menu();
         let mut sent: Vec<Predicted> = Vec::new();
         self.menu_session(|m, env, to_menu| {
@@ -9960,7 +9987,7 @@ impl Game<'_> {
         for (slot, button, input, changed, carried) in clicks {
             let changed = changed.iter().map(|(i, s)| (*i, hashed(self, s))).collect();
             let carried = hashed(self, &carried);
-            self.send(S::ContainerClick(play::ContainerClick {
+            self.atlas_item_scroller_click_packet(play::ContainerClick {
                 container,
                 state,
                 slot,
@@ -9968,7 +9995,7 @@ impl Game<'_> {
                 input: input_ordinal(input),
                 changed,
                 carried,
-            }));
+            });
         }
     }
     /// The server's open menu is the inventory or a chest-like container
@@ -9988,6 +10015,9 @@ impl Game<'_> {
     /// `doClick`; the server drops the stack and swings the hand).
     pub(super) fn remote_throw(&mut self, right: bool, input: atlas_client::menu::Input) {
         use atlas_client::menu::Input;
+        if self.atlas_item_scroller_blocks_other_clicks() {
+            return;
+        }
         let container = self
             .remote
             .as_ref()
@@ -10059,6 +10089,7 @@ impl Game<'_> {
         self.remote_close_local();
     }
     fn remote_close_local(&mut self) {
+        self.atlas_item_scroller_clear_clicks();
         // `Gui.setScreen` clears the focus of the screen it takes down: the
         // container's keyboard focus must not outlive it (a Tab bound to the
         // inventory moves the focus and closes the container in one press).

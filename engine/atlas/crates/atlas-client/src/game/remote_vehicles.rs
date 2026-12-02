@@ -183,9 +183,11 @@ impl Game<'_> {
             if m.extra.mount == Some(vehicle_id) && !passengers.contains(&(m.id as i32)) {
                 m.extra.mount = None;
                 m.extra.passenger = false;
+                m.extra.first_passenger = false;
             } else if passengers.contains(&(m.id as i32)) {
                 m.extra.mount = Some(vehicle_id);
                 m.extra.passenger = true;
+                m.extra.first_passenger = passengers.first() == Some(&(m.id as i32));
             }
         }
         for (id, display) in &mut self.text_displays {

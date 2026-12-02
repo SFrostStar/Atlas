@@ -8,7 +8,7 @@
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Properties {
-    /// In file order; each key once.
+    /// In file order. The CIT Reborn reader preserves repeated conditions.
     pub entries: Vec<(String, String)>,
 }
 
@@ -25,13 +25,41 @@ impl Properties {
     /// As CIT Resewn reads its files: a line with an unescaped `=` splits there, so a key may
     /// hold an unescaped `:` (`components.minecraft:custom_name=Bob`); other lines as `parse`.
     pub fn parse_equals_first(text: &str) -> Self {
-        Self::read(text, |line| match unescaped_equals(line) {
+        Self::read(text, |line| match unescaped_separator(line, b'=') {
             Some(i) => (
                 line[..i].trim_end_matches([' ', '\t', '\x0c']),
                 &line[i + 1..],
             ),
             None => split(line),
         })
+    }
+
+    /// CIT Reborn joins continued lines with a newline, and permits repeated keys.
+    pub fn parse_cit_reborn(text: &str) -> Option<Self> {
+        let mut entries = Vec::new();
+        let mut lines = text.lines().map(str::trim_start);
+        while let Some(first) = lines.next() {
+            if first.is_empty() || first.starts_with(['#', '!']) {
+                continue;
+            }
+            let mut line = first.to_owned();
+            while line.ends_with('\\') {
+                let next = lines.next().unwrap_or_default();
+                if !next.starts_with(['#', '!']) {
+                    line.pop();
+                    line.push_str("\\n");
+                    line.push_str(next);
+                }
+            }
+            let line = line.trim_end();
+            let separator = if line.contains('=') { b'=' } else { b':' };
+            let at = unescaped_separator(line, separator)?;
+            entries.push((
+                unescape(line[..at].trim_end()),
+                unescape(line[at + 1..].trim_start()),
+            ));
+        }
+        Some(Self { entries })
     }
 
     fn read(text: &str, split: impl Fn(&str) -> (&str, &str)) -> Self {
@@ -74,6 +102,7 @@ impl Properties {
     pub fn get(&self, key: &str) -> Option<&str> {
         self.entries
             .iter()
+            .rev()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.as_str())
     }
@@ -91,13 +120,13 @@ fn ends_in_continuation(line: &str) -> bool {
     line.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
 }
 
-fn unescaped_equals(line: &str) -> Option<usize> {
+fn unescaped_separator(line: &str, separator: u8) -> Option<usize> {
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
             b'\\' => i += 2,
-            b'=' => return Some(i),
+            b if b == separator => return Some(i),
             _ => i += 1,
         }
     }

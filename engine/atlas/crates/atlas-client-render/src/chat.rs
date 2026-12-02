@@ -56,6 +56,15 @@ pub fn filtered_message(
 }
 
 /// `CommandHistory.PERSISTED_COMMANDS_FILE_NAME` and its size cap.
+mod patches;
+pub use patches::{ChatPatchConfig, PatchSearchStatus, PatchTarget};
+
+pub(crate) const PATCH_IMAGES: [(&str, &[u8]); 3] = [
+    ("gui/sprites/atlas/chatpatches/search_focused", include_bytes!("chat/patches/assets/search_button_focused.png")),
+    ("gui/sprites/atlas/chatpatches/search_unfocused", include_bytes!("chat/patches/assets/search_button_unfocused.png")),
+    ("gui/sprites/atlas/chatpatches/search_panel", include_bytes!("chat/patches/assets/search_settings_panel.png")),
+];
+
 const COMMAND_HISTORY_FILE: &str = "command_history.txt";
 const MAX_PERSISTED_COMMAND_HISTORY: usize = 50;
 /// GuiMessageTag.systemSinglePlayer's indicator colour.
@@ -224,6 +233,7 @@ struct Message {
     source: ChatSource,
     /// `GuiMessage.signature`: a signed player message's, for deletion.
     signature: Option<Box<Signature>>,
+    patches: patches::PatchMessage,
 }
 /// A wrapped line (`GuiMessage.Line`).
 #[derive(Clone, Debug)]
@@ -233,6 +243,8 @@ struct Line {
     tag: Option<std::sync::Arc<Tag>>,
     /// The whole message's text, for PvP & HUD's copy on click.
     message: std::sync::Arc<str>,
+    patch_id: u64,
+    restored: bool,
 }
 
 /// PvP & HUD's chat options (`pvp::ChatQol`): each changes the lines, so a change rewraps them.
@@ -317,7 +329,7 @@ fn time_alpha(ticks: f32, added: u64) -> f32 {
 pub struct Chat {
     messages: Vec<Message>,
     /// Wrapped lines, newest first.
-    lines: Vec<Line>,
+    lines: std::collections::VecDeque<Line>,
     /// Sent messages and commands (ChatComponent.recentChat).
     pub recent: Vec<String>,
     /// `CommandHistory`: the last commands, kept in `command_history.txt`
@@ -342,6 +354,9 @@ pub struct Chat {
     /// too new to replace, with the tick from which they may be.
     deletions: Vec<(Box<Signature>, u64)>,
     qol: ChatQol,
+    patches: Option<Box<patches::Patches>>,
+    patch_sequence: u64,
+    patch_sender: (Option<u128>, Option<i64>),
     /// PvP & HUD's chat search is on: the screen shows its prompt.
     pub search_prompt: bool,
     /// PvP & HUD's chat search: only messages holding this (lower case) show.
@@ -352,11 +367,11 @@ pub struct Chat {
 }
 impl Chat {
     pub fn lines_per_page(&self, focused: bool) -> usize {
-        (self.options.height_px(focused) / self.options.line_height().max(1)) as usize
+        (self.height_px(focused) / self.options.line_height().max(1)) as usize
     }
     /// The wrapping width, `Mth.floor(getWidth() / getScale())`.
     fn max_width(&self) -> i32 {
-        (f64::from(self.options.width_px()) / self.options.scale).floor() as i32
+        (f64::from(self.width_px()) / self.options.scale).floor() as i32
     }
     /// ChatComponent.addMessage: wrap, prepend and trim to 100 lines. A
     /// message the Chat option hides is dropped, unlogged.
@@ -417,6 +432,7 @@ impl Chat {
                 tag: tag.map(std::sync::Arc::new),
                 source: ChatSource::Player,
                 signature: signature.map(Box::new),
+                patches: patches::PatchMessage::default(),
             },
             focused,
         );
@@ -441,11 +457,18 @@ impl Chat {
                 tag,
                 source,
                 signature: None,
+                patches: patches::PatchMessage::default(),
             },
             focused,
         );
     }
+    pub fn set_patch_metadata(&mut self, sender: u128, timestamp: Option<i64>) {
+        if self.patches.is_some() {
+            self.patch_sender = ((sender != 0).then_some(sender), timestamp);
+        }
+    }
     fn push_message(&mut self, font: &crate::font::Font, mut message: Message, focused: bool) {
+        let (sender, timestamp) = std::mem::take(&mut self.patch_sender);
         if !self.abilities.shows(message.source) {
             return;
         }
@@ -457,6 +480,14 @@ impl Chat {
         }
         message.time = self.now();
         self.received += 1;
+        if self.patches.is_some() {
+            self.patch_sequence += 1;
+            message.patches.id = self.patch_sequence;
+            message.patches.when = timestamp.unwrap_or_else(|| chrono::Local::now().timestamp_millis());
+            message.patches.sender_uuid = sender;
+            self.push_patched(font, message, focused);
+            return;
+        }
         if self.qol.compact
             && let Some(last) = self.messages.first()
             && repeats(last, &message)
@@ -509,6 +540,9 @@ impl Chat {
         };
         let width = self.max_width() - icon;
         let content = self.message_text(message);
+        if self.patches.as_ref().is_some_and(|patch| !patch.includes(&content)) {
+            return 0;
+        }
         for line in font.wrap_components(&content, width) {
             count += 1;
             if focused && self.scroll > 0 {
@@ -522,10 +556,12 @@ impl Chat {
                     content: line,
                     tag: message.tag.clone(),
                     message: whole.clone(),
+                    patch_id: message.patches.id,
+                    restored: message.patches.restored,
                 },
             );
         }
-        self.lines.truncate(100);
+        self.lines.truncate(self.message_limit());
         count
     }
     /// What a message's lines wrap (ComponentRenderUtils.wrapComponents):
@@ -541,6 +577,9 @@ impl Chat {
     /// A message's lines before wrapping: [`Chat::displayed`], with PvP & HUD's time before it
     /// and count after it, in grey.
     fn message_text(&self, message: &Message) -> Text {
+        if let Some(patch) = &self.patches {
+            return self.displayed(&patch.text(message));
+        }
         let content = self.displayed(&message.content);
         if !self.qol.timestamps && message.repeats <= 1 {
             return content;
@@ -638,6 +677,12 @@ impl Chat {
         self.abilities.shows(source)
     }
     pub fn clear(&mut self) {
+        if let Some(patch) = &mut self.patches {
+            patch.clear();
+        }
+        self.clear_visible();
+    }
+    pub fn clear_visible(&mut self) {
         self.messages.clear();
         self.lines.clear();
         self.deletions.clear();
@@ -647,6 +692,9 @@ impl Chat {
     /// shown for 60 ticks becomes the grey "deleted" marker now; a newer
     /// one waits until then (`messageDeletionQueue`).
     pub fn delete_message(&mut self, atlas: &HudAtlas, signature: &Signature, ticks: u64) {
+        if self.patch_config().is_some_and(|config| config.chat_hide_packet) {
+            return;
+        }
         self.delete_message_with(&atlas.font, signature, ticks);
     }
     fn delete_message_with(&mut self, font: &crate::font::Font, signature: &Signature, ticks: u64) {
@@ -694,6 +742,7 @@ impl Chat {
             ))),
             source: ChatSource::Server,
             signature: None,
+            patches: message.patches.clone(),
         };
         // refreshTrimmedMessages.
         self.rewrap(font);
@@ -718,10 +767,17 @@ impl Chat {
     /// `ChatComponent.addRecentChat`: a command also goes to the saved history.
     pub fn add_recent(&mut self, message: &str) {
         if self.recent.last().map(String::as_str) != Some(message) {
-            if self.recent.len() >= 100 {
-                self.recent.remove(0);
+            let limit = self.message_limit();
+            if self.recent.len() >= limit {
+                self.recent.drain(..self.recent.len() - limit + 1);
             }
             self.recent.push(message.to_owned());
+            if let Some(patch) = &mut self.patches {
+                patch.remember(message);
+            }
+        }
+        if self.patch_config().is_some_and(|config| config.chatlog && !config.vanilla_clearing) {
+            return;
         }
         if message.starts_with('/') && self.commands.last().map(String::as_str) != Some(message) {
             if self.commands.len() >= MAX_PERSISTED_COMMAND_HISTORY {
@@ -765,8 +821,8 @@ impl Chat {
         }
         let o = &self.options;
         let scale = o.scale as f32;
-        let max_width = hud_layout::ceil(o.width_px() as f32 / scale);
-        let chat_bottom = hud_layout::floor((height - 40) as f32 / scale);
+        let max_width = hud_layout::ceil(self.width_px() as f32 / scale);
+        let chat_bottom = self.chat_bottom(height);
         let text_opacity = o.opacity as f32 * 0.9 + 0.1;
         let background_opacity = o.background_opacity as f32;
         let entry_height = o.line_height();
@@ -778,6 +834,8 @@ impl Chat {
         let alpha_of = |line: &Line| {
             if focused {
                 1.0
+            } else if line.restored {
+                0.0
             } else {
                 time_alpha(fade_ticks, line.added)
             }
@@ -930,8 +988,8 @@ impl Chat {
     ) -> Vec<GuiDraw> {
         let o = &self.options;
         let scale = o.scale as f32;
-        let max_width = hud_layout::ceil(o.width_px() as f32 / scale);
-        let chat_bottom = hud_layout::floor((height - 40) as f32 / scale);
+        let max_width = hud_layout::ceil(self.width_px() as f32 / scale);
+        let chat_bottom = self.chat_bottom(height);
         let entry_height = o.line_height();
         let bottom_to_text =
             (8.0 * (o.line_spacing + 1.0) - 4.0 * o.line_spacing + 0.5).floor() as i32;
@@ -1002,7 +1060,7 @@ impl Chat {
     fn line_at(&self, height: i32, x: f64, y: f64) -> Option<(&Line, f64)> {
         let scale = self.options.scale as f32;
         let x = x / f64::from(scale) - 4.0;
-        let bottom = hud_layout::floor((height - 40) as f32 / scale);
+        let bottom = self.chat_bottom(height);
         let from_bottom = f64::from(bottom) - y / f64::from(scale);
         if x >= f64::from(self.max_width()) || from_bottom <= 0.0 {
             return None;
@@ -1047,7 +1105,7 @@ impl Chat {
     ) -> (Option<Text>, Vec<GuiDraw>) {
         let o = &self.options;
         let scale = o.scale as f32;
-        let chat_bottom = hud_layout::floor((height - 40) as f32 / scale);
+        let chat_bottom = self.chat_bottom(height);
         let entry_height = o.line_height();
         let bottom_to_text =
             (8.0 * (o.line_spacing + 1.0) - 4.0 * o.line_spacing + 0.5).floor() as i32;
@@ -1259,6 +1317,7 @@ pub struct ChatScreen {
     height: i32,
     history_buffer: String,
     history_pos: usize,
+    prefix_history: bool,
     parse: Option<ParseResults>,
     /// The completions at the cursor (`pendingSuggestions`): range start (bytes) and list.
     pending: Option<(usize, Vec<Suggestion>)>,
@@ -1387,6 +1446,7 @@ impl ChatScreen {
             height,
             history_buffer: String::new(),
             history_pos: history_len,
+            prefix_history: false,
             parse: None,
             pending: None,
             awaiting: None,
@@ -1425,6 +1485,7 @@ impl ChatScreen {
             height,
             history_buffer: String::new(),
             history_pos: 0,
+            prefix_history: false,
             parse: None,
             pending: None,
             awaiting: None,
@@ -1928,10 +1989,26 @@ impl ChatScreen {
             false
         }
     }
+    pub fn patch_prefix_history(&mut self, enabled: bool) {
+        self.prefix_history = enabled;
+    }
     /// `ChatScreen.moveInHistory`.
     fn move_in_history(&mut self, m: &Measure, c: &Commands, history: &[String], dir: isize) {
         let max = history.len();
-        let new = (self.history_pos as isize + dir).clamp(0, max as isize) as usize;
+        let saved_cursor = self.prefix_history.then_some(self.input.cursor);
+        let new = if let Some(cursor) = saved_cursor {
+            let prefix = self.input.value.chars().take(cursor).collect::<String>();
+            let mut index = self.history_pos as isize + dir;
+            while (0..max as isize).contains(&index) && !history[index as usize].starts_with(&prefix) {
+                index += dir;
+            }
+            if !(0..max as isize).contains(&index) {
+                return;
+            }
+            index as usize
+        } else {
+            (self.history_pos as isize + dir).clamp(0, max as isize) as usize
+        };
         if new == self.history_pos {
             return;
         }
@@ -1949,6 +2026,9 @@ impl ChatScreen {
             self.allow_suggestions = false;
             self.suggestions = None;
             self.history_pos = new;
+        }
+        if let Some(cursor) = saved_cursor {
+            self.input.move_cursor_to(m, cursor, false);
         }
     }
     /// A left click (`ChatScreen.mouseClicked`): a suggestion, else the input.

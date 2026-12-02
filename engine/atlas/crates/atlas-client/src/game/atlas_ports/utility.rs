@@ -495,6 +495,9 @@ impl Game<'_> {
         }
     }
     pub(in crate::game) fn atlas_utility_command(&mut self, command: &str) -> bool {
+        if self.atlas_cit_command(command) {
+            return true;
+        }
         let words: Vec<_> = command.trim_start_matches('/').split_whitespace().collect();
         if words.first() != Some(&"noshakehand") || !self.atlas_port_on(NO_SHAKE_HAND) {
             return false;

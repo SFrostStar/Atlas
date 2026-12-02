@@ -162,3 +162,21 @@ They remain separate artwork with their original license; they are not relicense
 as Atlas MIT artwork. Corresponding editable PNG source is included unchanged.
 See `mod-port-licenses/LGPL-3.0-GammaUtils.txt`, `mod-port-licenses/GPL-3.0.txt`
 and https://github.com/Sjouwer/gamma-utils for the original project.
+
+## Java 1.21.4 mod references
+
+The supplied JARs were inspected to implement the following client features in Rust.
+
+| Reference | Original author | SHA-256 |
+| --- | --- | --- |
+| [Not Enough Animations 1.12.5](https://github.com/tr7zw/NotEnoughAnimations/tree/1.12.5) | tr7zw | `0141108100527eeb69bb73cf065ac414ede3e027252d7df016a3ab97b5e330d8` |
+| [Item Scroller 0.26.5](https://github.com/maruohon/itemscroller/tree/1.21.4-0.26.5) | masa | `5de7400a85812c12c3c11158c845fd03278625acdeeeaa87c050eb56c15baa48` |
+| [CIT Reborn 0.6.0](https://github.com/ponuing/CIT-Reborn/releases/tag/v0.6.0%2B1.21.4) | ponuing, based on CIT Resewn by SHsuperCM | `3528604fce8041a9a2eee5d4e583bae8c422e3a78d5241f8814a6468d9e4eebd` |
+| [Chat Patches 8.0-alpha.8](https://github.com/mrbuilder1961/ChatPatches) | OBro1961 and contributors | `1d6d3fe6d7a1a92e7af81d942acb4e9b3aaaa30402b2a6ba6cd82f29ad2ba5e1` |
+
+Original CIT Reborn artwork and localization retain their MIT terms in
+`mod-port-licenses/CIT-Reborn-MIT.txt`. Item Scroller and Chat Patches artwork
+and localization retain their original LGPLv3 terms. The text of LGPLv3 and
+GPLv3 is included in `mod-port-licenses/LGPL-3.0-GammaUtils.txt` and
+`mod-port-licenses/GPL-3.0.txt`. Not Enough Animations reference localization
+retains the notice in `mod-port-licenses/NotEnoughAnimations-reference-license.txt`.

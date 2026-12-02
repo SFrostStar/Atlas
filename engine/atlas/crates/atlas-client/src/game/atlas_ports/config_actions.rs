@@ -9,6 +9,9 @@ impl Game<'_> {
         action: &str,
         draft: &mut Value,
     ) -> Result<(), String> {
+        if let Some(operation) = action.strip_prefix("chatpatches.") {
+            return self.chat_patches_config_action(operation, draft);
+        }
         if let Some(name) = action.strip_prefix("zoomify.preset.") {
             let preset =
                 config::zoom_preset(name).ok_or_else(|| lang::get("atlas.ports.invalid_config"))?;

@@ -68,6 +68,18 @@ pub fn images() -> Vec<(&'static str, &'static [u8])> {
             include_bytes!("assets/atlas-minimap.png"),
         ),
         (
+            "atlas/modmenu/icons/atlas-item-scroller",
+            include_bytes!("assets/atlas-item-scroller.png"),
+        ),
+        (
+            "atlas/modmenu/icons/atlas-cit-reborn",
+            include_bytes!("assets/atlas-cit-reborn.png"),
+        ),
+        (
+            "atlas/modmenu/icons/atlas-chatpatches",
+            include_bytes!("assets/atlas-chatpatches.png"),
+        ),
+        (
             "atlas/modmenu/mod_configuration",
             include_bytes!("assets/modmenu/gui/mod_configuration.png"),
         ),
