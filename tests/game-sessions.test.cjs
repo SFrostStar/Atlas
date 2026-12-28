@@ -41,7 +41,7 @@ function fixture(t, overrides = {}) {
     if (!overrides.neverExit) setImmediate(() => { record.child.exitCode = 0; record.child.emit('close', 0); });
     return { stdout: '{"ok":true}\n', stderr: '' };
   };
-  manager = new GameSessions(store, { spawn, execFile, prepareAccount: overrides.prepareAccount,
+  manager = new GameSessions(store, { spawn, execFile, now: overrides.now, prepareAccount: overrides.prepareAccount,
     prepareRuntime: overrides.prepareRuntime, getAccounts: overrides.getAccounts,
     accountActions: overrides.accountActions, builtinAccountSwitch: overrides.builtinAccountSwitch,
     onLog: (message, level) => logs.push({message,level}), stopTimeoutMs: 80, startTimeoutMs: 20 });
@@ -80,6 +80,35 @@ test('native account switch uses the built client and a private per-window broke
   assert.deepEqual(JSON.parse(fs.readFileSync(env.ATLAS_ACCOUNT_SWITCH_REPLY,'utf8')),
     {requestId:'knownrequest', name:'Second'});
   assert.equal(spawned.length, 1, 'switching does not relaunch the game');
+});
+
+test('wardrobe selection follows the local account and never puts textures in the account list', async t => {
+  const { SkinLibrary } = require('../lib/skin-library.cjs');
+  const profiles = [{id:'first',type:'local',name:'First'}, {id:'second',type:'local',name:'Second'}];
+  const { manager, spawned, store } = fixture(t, {
+    builtinAccountSwitch: () => true,
+    getAccounts: () => ({ selectedId:'first', accounts:profiles }),
+    prepareAccount: async () => ({ args:[], cleanup:async()=>{} }),
+  });
+  const skins = manager.skins = new SkinLibrary(store.dataRoot);
+  const [classic,,slim] = skins.list();
+  skins.apply('first', classic.id, 'classic');
+  skins.apply('second', slim.id, 'slim');
+  await manager.launch('atlas');
+  const env = spawned[0].options.env;
+  assert.equal(env.ATLAS_SKIN_ROOT, skins.root);
+  assert.equal(env.ATLAS_OFFLINE_SKIN, skins.pngPath(classic.id));
+  assert.equal(env.ATLAS_OFFLINE_SKIN_MODEL, 'classic');
+  const list = JSON.parse(fs.readFileSync(env.ATLAS_ACCOUNT_SWITCH_FILE, 'utf8'));
+  assert.deepEqual(list.accounts[1], {...profiles[1],skinId:slim.id,skinModel:'slim'});
+  fs.writeFileSync(env.ATLAS_ACCOUNT_SWITCH_REQUEST, JSON.stringify({requestId:'switch-skins',accountId:'second'}));
+  const until = Date.now() + 2000;
+  while (!fs.existsSync(env.ATLAS_ACCOUNT_SWITCH_REPLY) && Date.now() < until) {
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  const reply = JSON.parse(fs.readFileSync(env.ATLAS_ACCOUNT_SWITCH_REPLY,'utf8'));
+  assert.equal(reply.skinPath, skins.pngPath(slim.id));
+  assert.equal(reply.skinModel, 'slim');
 });
 
 test('built-in account switcher manages profiles without compiling or relaunching the game', async t => {
@@ -260,6 +289,7 @@ test('startup timeout keeps a potentially running game manageable instead of for
   assert.equal(manager.snapshot().count, 1);
   await manager.stop();
   assert.equal(manager.snapshot().count, 0);
+  assert.equal(manager.statistics().launches, 0);
 });
 
 test('account preparation uses each session home and passes only session path arguments', async t => {
@@ -316,6 +346,7 @@ test('asynchronous spawn error cleans credentials once and keeps the original fa
   await assert.rejects(manager.launch('atlas'), /asynchronous native spawn failed/);
   assert.equal(cleanups, 1);
   assert.equal(manager.snapshot().count, 0);
+  assert.equal(manager.statistics().launches, 0);
   assert.equal(manager.isInstanceRunning('atlas'), false);
   assert.ok(logs.some(item => item.message === 'Could not remove an expired account session.'));
   assert.ok(!logs.some(item => /sensitive diagnostic/.test(item.message)));
@@ -324,4 +355,58 @@ test('asynchronous spawn error cleans credentials once and keeps the original fa
 test('credential cleanup failure cannot replace a synchronous spawn error', async t => {
   const { manager } = fixture(t, { spawnThrows: true, prepareAccount: async () => ({ args: [], cleanup: async () => { throw new Error('cleanup failed'); } }) });
   await assert.rejects(manager.launch('atlas'), /native spawn failed/);
+});
+
+test('statistics count successful launches and union overlapping playtime globally and per instance', async t => {
+  let now = new Date(2026, 11, 31, 23, 59, 58).getTime();
+  const { manager, store, spawned } = fixture(t, { now: () => now });
+  const second = store.createInstance({ name: 'Private build' });
+  const file = path.join(store.dataRoot, 'statistics.json');
+  assert.equal(manager.statistics().lastPlayedAt, null);
+  assert.equal(fs.existsSync(file), false);
+  await manager.launch('atlas');
+  now += 1000;
+  await manager.launchAnother('atlas', 'Private window');
+  now += 1000;
+  await manager.launch(second.id);
+  const lastPlayedAt = now;
+  now += 1000;
+  spawned[0].child.emit('close', 0);
+  now += 1000;
+  const live = manager.statistics();
+  assert.equal(live.launches, 3);
+  assert.equal(live.playtimeMs, 4000);
+  assert.deepEqual(live.instances.map(i => [i.active, i.launches, i.playtimeMs]), [[true, 2, 4000], [true, 1, 2000]]);
+  assert.deepEqual(live.days.slice(-2), [{ date: '2026-12-31', playtimeMs: 2000 }, { date: '2027-01-01', playtimeMs: 2000 }]);
+  assert.equal(live.days.length, 7);
+  assert.deepEqual(manager.statistics(), live, 'reading twice never accrues duplicate time');
+  manager.flushStatistics();
+  const saved = fs.readFileSync(file, 'utf8');
+  assert.doesNotMatch(saved, /Private|pid|session|active|home|account/i);
+  now += 1000;
+  const restored = new GameSessions(store, { now: () => now }).statistics();
+  assert.equal(restored.playtimeMs, 4000, 'a checkpoint survives a launcher crash and never resumes a stale timer');
+  assert.equal(restored.active, false);
+  spawned[1].child.emit('close', 1);
+  now += 1000;
+  spawned[2].child.emit('close', 0);
+  now = new Date(2027, 0, 9).getTime();
+  const stats = new GameSessions(store, { now: () => now }).statistics();
+  assert.equal(stats.lastPlayedAt, lastPlayedAt);
+  assert.equal(stats.playtimeMs, 6000);
+  assert.equal(stats.launches, 3);
+  assert.deepEqual(stats.instances.map(i => [i.id, i.playtimeMs]), [['atlas', 5000], [second.id, 4000]]);
+  assert.ok(stats.days.every(day => day.playtimeMs === 0));
+});
+
+test('damaged statistics do not block launches and are preserved during play', async t => {
+  const { store, manager } = fixture(t);
+  const file = path.join(store.dataRoot, 'statistics.json');
+  fs.writeFileSync(file, '{incomplete');
+  const next = new GameSessions(store, { spawn: manager.spawn });
+  await next.launch('atlas');
+  next.pick().child.emit('close', 0);
+  assert.equal(next.statistics().persistent, false);
+  assert.equal(next.statistics().launches, 1);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{incomplete');
 });

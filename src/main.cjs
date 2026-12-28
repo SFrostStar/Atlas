@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, screen, nativeImage } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -8,6 +8,8 @@ const { GameSessions } = require('../lib/game-sessions.cjs');
 const { DiscordPresence, readPreference } = require('../lib/discord-rpc.cjs');
 const manifest = require('../package.json');
 const { AccountManager } = require('../lib/account-manager.cjs');
+const { SkinLibrary, decodeSkin } = require('../lib/skin-library.cjs');
+const { SkinCatalog } = require('../lib/skin-catalog.cjs');
 const { t } = require('./i18n.js');
 const { GameInstallManager } = require('../lib/game-install.cjs');
 const { resolveLauncherLayout } = require('../lib/portable-root.cjs');
@@ -22,6 +24,7 @@ let window;
 let store;
 let games;
 let accounts;
+let skins;
 let installer;
 let mods;
 let nativeBuildStage = null;
@@ -36,6 +39,7 @@ let discordPresence;
 let discordPoll;
 let discordObserved;
 const launcherVersion = manifest.version;
+const catalog = new SkinCatalog({ version: launcherVersion });
 const logs = [];
 let publishTimer;
 let publishLogTimer;
@@ -84,7 +88,9 @@ function appendLog(message, level = 'info') {
 }
 
 function state() {
-  return { ...store.getState(), mods: mods?.snapshot(store.config.selectedId), version: launcherVersion, bootstrapManaged, nativeBuildStage, nativeBuild, update: updater ? { ...updater.snapshot(), applying: updateApplying } : undefined, game: { ...games.snapshot(), busy: gameBusy() }, supportVisible, install: installer ? { ...installer.snapshot(), ...installer.inspect({runtimePath:store.config.settings.runtimePath,sourceRoot:store.config.settings.sourceRoot}), needsSetup } : null, accounts: accounts?.snapshot(), discord: { enabled: discordEnabled(), ...(discordPresence?.snapshot() || { status: discordEnabled() ? 'connecting' : 'disabled', connected: false, error: null }) }, logs: [...logs], logSessions: games.logSnapshot() };
+  const profiles = accounts?.snapshot();
+  if (profiles) profiles.accounts = profiles.accounts.map(account => ({ ...account, skin: skins.choice(account.id) }));
+  return { ...store.getState(), mods: mods?.snapshot(store.config.selectedId), version: launcherVersion, bootstrapManaged, nativeBuildStage, nativeBuild, update: updater ? { ...updater.snapshot(), applying: updateApplying } : undefined, game: { ...games.snapshot(), busy: gameBusy() }, supportVisible, install: installer ? { ...installer.snapshot(), ...installer.inspect({runtimePath:store.config.settings.runtimePath,sourceRoot:store.config.settings.sourceRoot}), needsSetup } : null, accounts: profiles, statistics: games.statistics(), discord: { enabled: discordEnabled(), ...(discordPresence?.snapshot() || { status: discordEnabled() ? 'connecting' : 'disabled', connected: false, error: null }) }, logs: [...logs], logSessions: games.logSnapshot() };
 }
 
 function gameBusy() {
@@ -219,6 +225,7 @@ function registerHandlers(onStartupReady) {
   }
   if (onStartupReady) handle('startup-ready', onStartupReady);
   handle('get-state', () => state());
+  handle('get-statistics', () => games.statistics());
   handle('check-updates', async () => { await checkUpdates(); return state(); });
   handle('apply-update', () => applyUpdate(true));
   handle('update-instance', (id,patch) => {store.updateInstance(id,patch);return state();});
@@ -245,6 +252,45 @@ function registerHandlers(onStartupReady) {
   handle('add-local-account', name => { accounts.addLocal(name); return state(); });
   handle('select-account', id => { accounts.select(id); return state(); });
   handle('remove-account', id => { accounts.remove(id); return state(); });
+  handle('get-skins', () => skins.list());
+  handle('import-skin', (name, bytes) => ({ ...skins.import(name, bytes, nativeImage), items: skins.list() }));
+  function assertCurrentProfile(accountId) {
+    const profiles = accounts.snapshot();
+    if (profiles.selectedId !== accountId || !profiles.accounts.some(profile => profile.id === accountId)) {
+      throw new Error('Профиль изменился. Выбери скин заново.');
+    }
+  }
+  handle('apply-skin', (accountId, id, model) => {
+    assertCurrentProfile(accountId);
+    skins.apply(accountId, id, model);
+    return state();
+  });
+  handle('edit-skin', (id, name) => { skins.edit(id, name); return skins.list(); });
+  handle('skin-catalog', options => catalog.list(options));
+  handle('skin-picture', id => catalog.picture(id));
+  handle('skin-preview', async id => {
+    const { bytes } = await catalog.texture(id, true);
+    return 'data:image/png;base64,' + decodeSkin(bytes, nativeImage).png.toString('base64');
+  });
+  handle('wear-skin', async (accountId, id) => {
+    assertCurrentProfile(accountId);
+    const saved = skins.list().find(it => it.catalog?.id && it.catalog.id === id);
+    if (saved) skins.apply(accountId, saved.id, saved.model);
+    else {
+      skins.checkSpace();
+      const { skin, bytes } = await catalog.texture(id, false);
+      assertCurrentProfile(accountId);
+      const copy = skins.import(skin.name || skin.id, bytes, nativeImage, skin);
+      skins.apply(accountId, copy.id, skin.model);
+    }
+    return state();
+  });
+  handle('skin-source', id => {
+    const locale = store.config.settings.language === 'en' ? 'en' : 'ru';
+    if (id == null) return shell.openExternal(`https://mosaicary.com/${locale}/skins?from=Atlas`);
+    if (typeof id !== 'string' || !/^[0-9A-Za-z]{12}$/.test(id)) throw new Error('Скин не найден.');
+    return shell.openExternal(`https://mosaicary.com/models/${id}`);
+  });
   handle('start-signin', async () => { await accounts.startSignIn(); return state(); });
   handle('cancel-signin', () => { accounts.cancelSignIn(); return state(); });
   handle('open-microsoft', () => shell.openExternal('https://www.microsoft.com/link'));
@@ -309,7 +355,14 @@ else {
     catch (error) { dialog.showErrorBox('Atlas Launcher', error.message); app.quit(); return; }
     try {
       const existingAccounts = fs.existsSync(path.join(store.dataRoot, 'accounts.json'));
-      accounts = new AccountManager({ dataRoot: store.dataRoot, safeStorage, clientId: process.env.ATLAS_MSA_CLIENT_ID || manifest.atlasMicrosoft?.clientId || '', openExternal: url => shell.openExternal(url), onChange: publishSoon });
+      skins = new SkinLibrary(store.dataRoot);
+      const syncProfiles = snapshot => {
+        try { skins.pruneProfiles(snapshot.accounts); }
+        catch { appendLog('Не удалось сохранить настройки гардероба.', 'warn'); }
+        publishSoon();
+      };
+      accounts = new AccountManager({ dataRoot: store.dataRoot, safeStorage, clientId: process.env.ATLAS_MSA_CLIENT_ID || manifest.atlasMicrosoft?.clientId || '', openExternal: url => shell.openExternal(url), onChange: syncProfiles });
+      syncProfiles(accounts.snapshot());
       if (!existingAccounts) {
         const home = store.instancePath(store.config.selectedId);
         for (const nameFile of ['atlas-player.txt', 'horizon-player.txt']) {
@@ -347,6 +400,7 @@ else {
       },
     });
     games = new GameSessions(store, {
+      skins,
       prepareAccount: (home, accountId) => accounts.prepareLaunch(home, accountId),
       prepareRuntime: (home, builtinAccountSwitch) => nativeMods.prepare(home, builtinAccountSwitch ? ['ias'] : []),
       getAccounts: () => accounts.snapshot(),
@@ -440,5 +494,5 @@ else {
     window.loadFile(path.join(__dirname, 'index.html'), { query });
   });
   app.on('window-all-closed', () => app.quit());
-  app.on('will-quit', () => { clearInterval(discordPoll); clearInterval(updatePoll); discordPresence?.dispose(); accounts?.dispose(); installer?.cancel(); });
+  app.on('will-quit', () => { clearInterval(discordPoll); clearInterval(updatePoll); games?.flushStatistics(); discordPresence?.dispose(); accounts?.dispose(); installer?.cancel(); });
 }

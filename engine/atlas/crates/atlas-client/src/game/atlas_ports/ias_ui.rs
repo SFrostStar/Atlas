@@ -215,6 +215,13 @@ fn draw_model(
 }
 
 fn preview_skin<'a>(batch: &mut HudBatch, atlas: &'a HudAtlas, account: &Account) -> &'a str {
+    if let Some(location) = account.skin_location() {
+        return atlas
+            .sprites
+            .get_key_value(&location)
+            .map(|(name, _)| name.as_str())
+            .unwrap_or_else(|| atlas_client::tab_list::default_skin(account.uuid()));
+    }
     let lookup = format!("name:{}", account.name.to_ascii_lowercase());
     batch
         .inline_profiles
@@ -284,6 +291,7 @@ impl Game<'_> {
         self.native_mod_screen = Some(ACCOUNT_SCREEN.to_owned());
         let state = &mut self.atlas_ports.ias;
         state.refresh();
+        state.refresh_previews = true;
         state.search.set_value("");
         state.search.focused = false;
         state.selected = None;
@@ -367,6 +375,22 @@ impl Game<'_> {
             return;
         }
         self.flush_skin_slots();
+        // The catalog is static between account edits. Never decode a PNG per frame.
+        if std::mem::take(&mut self.atlas_ports.ias.refresh_previews) {
+            let accounts = &self.atlas_ports.ias.catalog.accounts;
+            for i in 0..accounts.len().min(atlas_client::hud::SKIN_SLOTS) {
+                let account = &self.atlas_ports.ias.catalog.accounts[i];
+                if let (Some(id), Some(model)) =
+                    (account.skin_id.as_deref(), account.skin_model.as_deref())
+                    && let Some(key) = account.skin_location()
+                    && (!self.skin_slots.contains(&key)
+                        || !self.gui.atlas.sprites.contains_key(&key))
+                    && let Some((location, rgba, _)) = self.wardrobe.load(id, model)
+                {
+                    self.store_skin(location, rgba);
+                }
+            }
+        }
         let layout = Layout::new(batch.width, batch.height);
         let state = &mut self.atlas_ports.ias;
         let atlas = &self.gui.atlas;
@@ -452,6 +476,9 @@ impl Game<'_> {
                 widgets::target_as(rect, widgets::Kind::Row);
             }
             let skin = preview_skin(batch, atlas, a);
+            if skin.starts_with("atlas/wardrobe/") {
+                self.skin_downloads.borrow_mut().drawn(skin);
+            }
             skin_piece(
                 batch,
                 atlas,

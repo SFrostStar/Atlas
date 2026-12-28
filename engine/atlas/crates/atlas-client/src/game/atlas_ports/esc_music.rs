@@ -1,18 +1,12 @@
 //! Windows media session data for ESC Music Controller.
 //! Reference: AntiJOPA's ESC Music Controller 1.0.0 (MIT).
-use atlas_client::hud::pictures::Picture;
+use atlas_client::hud::{TextureFlags, pictures::Picture, rgba};
 use std::{
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
 pub(super) const ID: &str = "atlas-esc-music";
-
-#[derive(Clone)]
-pub(super) struct AppVolume {
-    pub id: Arc<str>,
-    pub level: f32,
-}
 
 pub(super) struct Track {
     pub source_id: String,
@@ -24,10 +18,94 @@ pub(super) struct Track {
     pub repeat_one: bool,
     pub can_repeat: bool,
     pub can_seek: bool,
-    pub volume: Option<AppVolume>,
     pub(super) native_repeat: bool,
     pub sampled_at: Instant,
-    pub cover: Option<Arc<Picture>>,
+    pub cover: Option<Arc<Artwork>>,
+}
+
+pub(super) struct Artwork {
+    pub compact: Arc<Picture>,
+    pub full: Arc<Picture>,
+    pub accent: u32,
+}
+
+impl Artwork {
+    fn new(size: u32, pixels: Vec<u8>, accent: u32) -> Option<Self> {
+        let rounded = |mut pixels: Vec<u8>, radius_ratio: f32| {
+            let side = size as f32;
+            let radius = side * radius_ratio;
+            for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                let x = (i % size as usize) as f32 + 0.5;
+                let y = (i / size as usize) as f32 + 0.5;
+                let dx = (radius - x.min(side - x)).max(0.0);
+                let dy = (radius - y.min(side - y)).max(0.0);
+                let coverage = (radius + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0);
+                pixel[3] = (f32::from(pixel[3]) * coverage).round() as u8;
+            }
+            Picture::rgba(
+                size,
+                size,
+                pixels,
+                TextureFlags {
+                    blur: true,
+                    clamp: true,
+                },
+            )
+        };
+        Some(Self {
+            compact: rounded(pixels.clone(), 7.0 / 25.0)?,
+            full: rounded(pixels, 13.0 / 60.0)?,
+            accent,
+        })
+    }
+
+    pub(super) fn fallback() -> &'static Self {
+        static ART: OnceLock<Artwork> = OnceLock::new();
+        ART.get_or_init(|| {
+            let size = 128;
+            let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+            for y in 0..size {
+                for x in 0..size {
+                    let mix = (x + y) as f32 / (2 * (size - 1)) as f32;
+                    pixels.extend_from_slice(&[
+                        (255.0 - 132.0 * mix).round() as u8,
+                        (122.0 - 45.0 * mix).round() as u8,
+                        (156.0 + 99.0 * mix).round() as u8,
+                        255,
+                    ]);
+                }
+            }
+            Self::new(size, pixels, rgba(255, 122, 156, 255)).expect("valid music artwork")
+        })
+    }
+}
+
+#[cfg(windows)]
+fn artwork_accent(pixels: &[u8]) -> u32 {
+    let mut colors = [0u32; 3];
+    for pixel in pixels.chunks_exact(4).step_by(5) {
+        let [r, g, b, a] = [pixel[0], pixel[1], pixel[2], pixel[3]];
+        let bright = r.max(g).max(b);
+        let saturation = bright - r.min(g).min(b);
+        if a < 128 || saturation < 32 || bright < 80 {
+            continue;
+        }
+        let index = if g > r && b > r {
+            1
+        } else if r > g && g.saturating_sub(b) > 28 {
+            2
+        } else {
+            0
+        };
+        colors[index] += u32::from(saturation);
+    }
+    if colors[1] > colors[0].max(colors[2]) {
+        rgba(77, 224, 200, 255)
+    } else if colors[2] > colors[0] {
+        rgba(255, 193, 94, 255)
+    } else {
+        rgba(255, 122, 156, 255)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -133,27 +211,11 @@ impl State {
         #[cfg(not(windows))]
         let _ = command;
     }
-
-    pub(super) fn set_volume(&mut self, id: &str, level: f32) {
-        #[cfg(windows)]
-        if let (Some(worker), Some(track)) = (&self.worker, self.track.as_mut())
-            && let Some(volume) = &mut track.volume
-            && volume.id.as_ref() == id
-            && (0.0..=1.0).contains(&level)
-            && worker.set_volume(track.source_id.clone(), volume.id.clone(), level)
-        {
-            volume.level = level;
-        }
-        #[cfg(not(windows))]
-        let _ = (id, level);
-    }
 }
 
 #[cfg(windows)]
 mod platform {
-    use super::{AppVolume, Command, Track, near_track_end};
-    use atlas_client::hud::{TextureFlags, pictures::Picture};
-    use atlas_system::audio_session::Mixer;
+    use super::{Artwork, Command, Track, artwork_accent, near_track_end};
     use std::{
         sync::{Arc, mpsc},
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -177,7 +239,6 @@ mod platform {
     enum Request {
         Refresh,
         Action(Command, String, Option<bool>, u64),
-        Volume(String, Arc<str>, f32),
     }
 
     pub(super) struct Update {
@@ -227,12 +288,6 @@ mod platform {
                 .try_send(Request::Action(command, source_id, desired, request))
                 .is_ok()
         }
-
-        pub(super) fn set_volume(&self, source: String, id: Arc<str>, level: f32) -> bool {
-            self.requests
-                .try_send(Request::Volume(source, id, level))
-                .is_ok()
-        }
     }
 
     struct LocalRepeat {
@@ -241,11 +296,9 @@ mod platform {
     }
 
     fn run(input: mpsc::Receiver<Request>, output: mpsc::Sender<Update>) {
-        let mixer = Mixer::new();
         let mut manager = None;
         let mut cover = None;
         let mut repeat: Option<LocalRepeat> = None;
-        let mut last_volume: Option<(String, Instant, Option<AppVolume>)> = None;
         loop {
             let request = if repeat.is_some() {
                 match input.recv_timeout(Duration::from_millis(75)) {
@@ -305,38 +358,6 @@ mod platform {
                 .map(|session| snapshot(session, &mut cover));
             if track.is_none() {
                 cover = None;
-                last_volume = None;
-            }
-            if let Some(track) = &mut track {
-                let refresh = matches!(request, Some(Request::Volume(..)))
-                    || last_volume.as_ref().is_none_or(|(source, when, _)| {
-                        source != &track.source_id || when.elapsed() >= Duration::from_millis(450)
-                    });
-                if refresh {
-                    let volume = mixer.as_ref().and_then(|mixer| {
-                        let target = mixer.target(&track.source_id)?;
-                        if let Some(Request::Volume(source, id, level)) = &request
-                            && &track.source_id == source
-                            && target.id == id.as_ref()
-                            && manager
-                                .as_ref()
-                                .and_then(|manager| manager.GetCurrentSession().ok())
-                                .and_then(|session| session.SourceAppUserModelId().ok())
-                                .is_some_and(|active| active.to_string() == *source)
-                        {
-                            target.set_level(*level);
-                        }
-                        let level = target.level()?;
-                        Some(AppVolume {
-                            id: target.id.into(),
-                            level,
-                        })
-                    });
-                    last_volume = Some((track.source_id.clone(), Instant::now(), volume));
-                }
-                track.volume = last_volume
-                    .as_ref()
-                    .and_then(|(_, _, volume)| volume.clone());
             }
             if repeat
                 .as_ref()
@@ -428,7 +449,7 @@ mod platform {
 
     struct Cover {
         key: [String; 4],
-        picture: Option<Arc<Picture>>,
+        picture: Option<Arc<Artwork>>,
     }
 
     fn snapshot(session: &Session, cache: &mut Option<Cover>) -> Track {
@@ -528,14 +549,13 @@ mod platform {
             repeat_one,
             can_repeat,
             can_seek,
-            volume: None,
             native_repeat,
             sampled_at: Instant::now(),
             cover: cache.as_ref().and_then(|cover| cover.picture.clone()),
         }
     }
 
-    fn decode_cover(props: &Properties) -> Option<Arc<Picture>> {
+    fn decode_cover(props: &Properties) -> Option<Arc<Artwork>> {
         const SIZE: u32 = 160;
         let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
         if stream.Size().ok()? > 8 * 1024 * 1024 {
@@ -561,26 +581,9 @@ mod platform {
             .ok()?
             .DetachPixelData()
             .ok()?;
-        let mut pixels = data.to_vec();
-        let side = SIZE as f32;
-        let radius = side * (7.0 / 24.0);
-        for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
-            let x = (i % SIZE as usize) as f32 + 0.5;
-            let y = (i / SIZE as usize) as f32 + 0.5;
-            let dx = (radius - x.min(side - x)).max(0.0);
-            let dy = (radius - y.min(side - y)).max(0.0);
-            let coverage = (radius + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0);
-            pixel[3] = (f32::from(pixel[3]) * coverage).round() as u8;
-        }
-        Picture::rgba(
-            SIZE,
-            SIZE,
-            pixels,
-            TextureFlags {
-                blur: true,
-                clamp: true,
-            },
-        )
+        let pixels = data.to_vec();
+        let accent = artwork_accent(&pixels);
+        Artwork::new(SIZE, pixels, accent).map(Arc::new)
     }
 }
 
@@ -599,7 +602,6 @@ mod tests {
             repeat_one: false,
             can_repeat: true,
             can_seek: true,
-            volume: None,
             native_repeat: false,
             sampled_at: Instant::now(),
             cover: None,

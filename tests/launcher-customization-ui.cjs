@@ -16,7 +16,7 @@ const launchGuiTest=require('./launch-gui-test.cjs');const assert=require('node:
  await page.locator('.sidebar-instance').first().click({button:'right'});await page.locator('[data-action="rename-instance"]').click();
  assert.equal(await page.locator('.icon-field').isVisible(),false);await page.locator('#instance-name').fill('UI custom '+Date.now());await page.locator('#instance-form [type="submit"]').click();
  await page.waitForSelector('#instance-dialog:not([open])',{state:'attached'});
- await page.locator('[data-page="home"]').click();
+ await page.locator('.nav-item[data-page="home"]').click();
  await page.evaluate(()=>{state.game={running:true,count:1,sessions:[{id:'ui-clock',instanceId:state.selectedId,name:'test',status:'running',startedAt:Date.now()-65000}]};render();});
  assert.match(await page.locator('.playtime').innerText(),/^01:0[5-7]$/);assert.equal(await page.locator('[data-action="game-menu"].running').count(),1);
  await page.locator('[data-action="dismiss-support"]').click();assert.equal(await page.locator('#support-notice').isVisible(),false);

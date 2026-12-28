@@ -1,0 +1,90 @@
+/* Settings shared by both themes */
+.theme-choices { display:flex; gap:10px; }
+.theme-choice { display:grid; grid-template-columns:1fr auto; align-items:center; gap:8px; width:139px; padding:7px 8px 9px; font-size:12px; text-align:left; color:var(--text); border:1px solid var(--border); border-radius:12px; background:var(--input); }
+.theme-choice:hover { background:var(--raised); }
+.theme-choice[aria-pressed=true] { border-color:var(--orange); }
+.theme-choice svg { width:16px; height:16px; color:var(--orange); }
+.theme-choice[aria-pressed=false] svg { visibility:hidden; }
+.theme-sample { position:relative; grid-column:1/-1; height:55px; border-radius:6px; background:linear-gradient(10deg,#1118,transparent),url('../assets/atlas-landscape.png') center 48% / cover; }
+.theme-sample::before,.theme-sample::after { content:''; position:absolute; border-radius:6px; }
+.theme-sample::before { top:5px; left:27%; width:46%; height:6px; background:#0b0b0b9e; }
+.theme-sample::after { bottom:7px; left:7px; width:23%; height:6px; background:#ff8a3d; }
+[data-theme-choice=mono] .theme-sample { background:linear-gradient(90deg,#090909 23%,#363636 23% 24%,#191919 24%); }
+[data-theme-choice=mono] .theme-sample::before { left:5px; width:15%; height:3px; background:#888; box-shadow:0 9px #444,0 16px #555,0 23px #444; }
+[data-theme-choice=mono] .theme-sample::after { left:32%; background:white; }
+.stats-panel { font-variant-numeric:tabular-nums; }
+.stats-summary { display:grid; grid-template-columns:1fr .8fr 1.15fr; margin:23px 0 25px; }
+.stats-summary>div { display:grid; gap:5px; color:var(--muted); font-size:13px; }
+.stats-summary>div+div { border-left:1px solid var(--border); padding-left:clamp(16px,2.4vw,36px); }
+.stats-summary strong { color:var(--text); font-size:clamp(18px,1.6vw,24px); font-weight:550; letter-spacing:-.03em; }
+.week-heading { border-top:1px solid var(--border); padding:18px 0 16px; display:flex; justify-content:space-between; font-size:14px; }
+.week-heading>span { color:var(--muted); }
+.stat-week { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:6px; margin-bottom:22px; }
+.stat-day { display:grid; justify-items:center; gap:7px; font-size:12px; color:var(--muted); }
+.stat-day>div { display:flex; align-items:end; background:color-mix(in srgb,var(--text) 7%,transparent); height:84px; border-radius:6px; width:min(80%,60px); }
+.stat-day i { display:block; width:100%; border-radius:inherit; background:color-mix(in srgb,var(--orange) 65%,transparent); }
+.stat-day:last-child i { background:var(--orange); }
+.stat-day:last-child strong { color:var(--text); }
+.stat-row { display:grid; grid-template-columns:minmax(0,1fr) 100px max(24%,130px); align-items:center; padding:10px 0; border-top:1px solid var(--border); text-align:right; font-size:14px; }
+.stat-row>:first-child { display:flex; align-items:center; gap:12px; text-align:left; font-weight:500; }
+.stat-row strong>span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.stat-labels { color:var(--muted); font-size:12px; }
+.stats-panel .subtitle { margin-top:14px; font-size:12px; }
+
+/* Neutral chrome. Player skins and user-selected colours keep their own palette. */
+:root[data-theme=mono] {
+  --bg:#0c0c0c; --sidebar:#101010; --surface:#151515; --glass:#151515; --glass-strong:#191919;
+  --raised:#262626; --input:#101010; --border:#303030; --glass-edge:#292929;
+  --text:#f4f4f4; --muted:#aaa; --accent-ink:#111; --rail:clamp(212px,17vw,248px);
+  body, .window-bar { background:var(--sidebar); color:var(--text); }
+  body::before, body::after, .scene-scrim, .accent-row, .primary-navigation .nav-item::before { display:none; }
+  .app-shell { display:grid; grid-template-columns:var(--rail) minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
+  .launcher-toolbar { display:flex; flex-direction:column; align-items:stretch; justify-content:flex-start; padding:9px 12px 12px; gap:30px; }
+  .toolbar-brand { margin:0 9px; gap:8px; }
+  .toolbar-brand img, .install-brand img { filter:brightness(0) invert(96%); }
+  .toolbar-brand img { width:23px; height:26px; }
+  .toolbar-brand strong { font-size:22px; color:var(--text); }
+  .toolbar-brand>span { display:block; color:var(--muted); font-size:11px; border:0; padding:4px 2px 0; }
+  .primary-navigation { align-items:stretch; width:100%; flex-direction:column; gap:3px; padding:0; background:none; backdrop-filter:none; }
+  .primary-navigation .nav-item { width:100%; justify-content:flex-start; padding:0 12px; gap:12px; border-radius:9px; font-size:14px; color:#c7c7c7; font-weight:400; }
+  .primary-navigation .nav-item svg { display:block; width:18px; height:18px; stroke-width:1.6; }
+  .primary-navigation .nav-count { display:inline; margin-left:auto; }
+  .primary-navigation .nav-item:hover,.profile-button:hover { background:#1c1c1c; color:var(--text); }
+  .primary-navigation .nav-item.active { background:var(--raised); color:var(--text); font-weight:500; }
+  .toolbar-utilities { margin-top:auto; }
+  .profile-button { width:100%; padding:8px 10px; border-radius:10px; background:transparent; min-height:54px; }
+  .profile-copy { flex-direction:column; align-items:flex-start; gap:1px; }
+  .profile-copy strong { max-width:100%; }
+  .profile-copy small { display:block; }
+  #support-notice { left:12px; bottom:78px; right:auto; width:calc(var(--rail) - 24px); background:none; border:none; border-radius:9px; box-shadow:none; }
+  #support-notice:hover { background:#1b1b1b; }
+  #support-notice .support-link { flex:1; justify-content:flex-start; color:var(--muted); padding:5px 0 5px 10px; font-size:12px; white-space:normal; text-align:left; }
+  #support-notice .support-link:hover { color:var(--text); }
+  #support-notice .support-link svg { color:currentColor; }
+  main { isolation:isolate; overflow:hidden; background:var(--bg); border:1px solid #242424; border-width:1px 0 0 1px; border-top-left-radius:18px; }
+  body[data-page=home] main::before,body[data-page=home] main::after { content:''; position:absolute; inset:0; z-index:-1; pointer-events:none; }
+  body[data-page=home] main::before { background:url('../assets/atlas-landscape.png') 62% 50% / cover; filter:grayscale(1) brightness(.66); }
+  &[data-hero=minimal] body[data-page=home] main::before { background:#121212; }
+  body[data-page=home] main::after { background:linear-gradient(70deg,#080808af,transparent 74%),linear-gradient(0deg,#080808cc,transparent 68%); }
+  body[data-page=home] .content { padding:18px clamp(28px,3vw,54px) 40px; }
+  .home-overview .hero h2 { font-size:clamp(48px,5.6vw,86px); color:var(--text); text-shadow:none; }
+  .hero-status { color:#ccc; }
+  .home-overview .launch-button,.home-launch-actions .instance-dock { border-radius:14px; box-shadow:none; }
+  .home-launch-actions .sidebar-instance,.home-launch-actions .add-sidebar { border-radius:10px; }
+  .home-launch-actions .instance-dock { background:#151515e6; border-color:#383838; }
+  body:not([data-page=home]) .content { padding:28px clamp(22px,2.8vw,48px) 40px; }
+  .page-intro h1 { font-size:25px; font-weight:600; letter-spacing:-.035em; text-shadow:none; }
+  .settings-layout { grid-template-columns:minmax(0,1fr); gap:18px; max-width:950px; }
+  .content[data-page=settings] { scroll-padding-top:68px; }
+  .content[data-page=settings] .page-intro { max-width:950px; margin-bottom:16px; }
+  .settings-navigation { z-index:2; flex-direction:row; background:var(--bg); border-radius:0; border-bottom:1px solid var(--border); top:-28px; padding:7px 0; }
+  .settings-category { width:auto; min-height:36px; font-size:13px; line-height:1.25; padding:0 10px; gap:7px; }
+  .settings-category svg { color:var(--muted); }
+  .switch input:checked + .switch-track::after { background:var(--accent-ink); }
+  .panel,.settings-navigation,.instance-tile,.instance-folder-list,.profile-button,.support-notice { backdrop-filter:none; }
+  .panel,.instance-tile,.instance-folder-list { border-radius:14px; }
+  dialog,#account-picker,.context-menu { background:#181818; }
+  .settings-row strong { color:var(--text); }
+  .button.primary { color:var(--accent-ink); }
+  @media(max-width:1210px) { .settings-category svg { display:none; } }
+}

@@ -6,6 +6,8 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'">
   <title>Atlas Launcher</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="wardrobe.css">
+  <link rel="stylesheet" href="mono.css">
 </head>
 <body>
   <div class="boot-splash" id="boot-splash" role="status" aria-label="Загрузка Atlas">
@@ -23,6 +25,7 @@
         <button class="nav-item active" data-page="home"><i data-lucide="house"></i>Главная</button>
         <button class="nav-item" data-page="instances"><i data-lucide="layers-2"></i>Мои сборки<span class="nav-count" id="instance-count">1</span></button>
         <button class="nav-item" data-page="mods"><i data-lucide="puzzle"></i><span>Моды</span></button>
+        <button class="nav-item" data-page="skins"><i data-lucide="shirt"></i>Скины</button>
         <button class="nav-item" data-page="logs"><i data-lucide="terminal"></i>Журнал запуска</button>
         <button class="nav-item" data-page="settings"><i data-lucide="settings-2"></i>Настройки</button>
       </nav>
@@ -84,11 +87,23 @@
     <div class="dialog-footer"><button type="button" class="button secondary" data-action="cancel-install">Отмена</button><button type="button" class="button primary" data-action="start-install"><i data-lucide="download"></i><span id="install-start-label">Скачать и подготовить</span></button></div>
   </dialog>
   <div class="context-menu" id="context-menu" role="menu" hidden></div>
+  <dialog id="skin-dialog" aria-labelledby="skin-dialog-title">
+    <form id="skin-form">
+      <div class="dialog-top"><h2 id="skin-dialog-title"></h2><button type="button" class="bare" data-skin-action="close" aria-label="Закрыть"><i data-lucide="x"></i></button></div>
+      <label class="field">Название скина<input name="name" required maxlength="48" autocomplete="off"></label>
+      <p class="subtitle">Исходный PNG останется на компьютере.</p>
+      <p class="form-error" role="alert"></p>
+      <div class="dialog-footer"><button type="button" class="button secondary" data-skin-action="close">Отмена</button><button class="button" type="submit"></button></div>
+    </form>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="../node_modules/lucide/dist/umd/lucide.js"></script>
   <script src="i18n.js"></script>
   <script src="instance-options.js"></script>
   <script src="app-settings.js"></script>
+  <script src="skin-preview.js"></script>
+  <script src="skin-catalog.js"></script>
+  <script src="wardrobe.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

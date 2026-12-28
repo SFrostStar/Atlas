@@ -5610,7 +5610,7 @@ impl Game<'_> {
                 entries.push((local, own));
             }
         }
-        let mut resolved: Vec<(u128, String)> = Vec::new();
+        let mut skins = HashMap::new();
         // PlayerSkin.model of each resolved skin: the textures' `slim`.
         let mut slim = std::collections::HashSet::new();
         // PlayerSkin.cape of each resolved skin.
@@ -5631,22 +5631,21 @@ impl Game<'_> {
                 if let Some(cape) = atlas_client::skins::cape(&textures) {
                     capes.insert(uuid, cape);
                 }
-                resolved.push((uuid, skin));
+                skins.insert(uuid, skin);
             }
         }
-        // An offline name's skin from the launcher, where neither the server
-        // nor an account gives the local player one.
-        if !resolved.iter().any(|(u, _)| *u == local)
-            && let Some((rgba, is_slim)) = atlas_client::skins::offline_skin()
-        {
-            const OFFLINE: &str = "atlas/offline_skin";
-            if !self.skin_slots.contains(OFFLINE) || !self.gui.atlas.sprites.contains_key(OFFLINE) {
-                self.store_skin(OFFLINE.into(), rgba.clone());
-            }
-            if *is_slim {
+        // Override just this window's own appearance, including the arm model.
+        if let Some((location, rgba, is_slim)) = self.wardrobe.local(skins.contains_key(&local)) {
+            skins.insert(local, location.to_owned());
+            if is_slim {
                 slim.insert(local);
+            } else {
+                slim.remove(&local);
             }
-            resolved.push((local, OFFLINE.into()));
+            if !self.skin_slots.contains(location) || !self.gui.atlas.sprites.contains_key(location)
+            {
+                self.store_skin(location.to_owned(), rgba.to_vec());
+            }
         }
         // An offline name's cape from the launcher, where the profile has none.
         if !capes.contains_key(&local)
@@ -5667,7 +5666,6 @@ impl Game<'_> {
                 (skin.to_owned(), skin.contains("/slim/"))
             }
         };
-        let skins: HashMap<_, _> = resolved.into_iter().collect();
         let Some((level, own)) = self.remote.as_ref().map(|r| {
             (
                 r.level_players
@@ -5855,7 +5853,10 @@ impl Game<'_> {
         uuid: u128,
         (skin, slim): (String, bool),
     ) -> (String, bool) {
-        if (skin.starts_with("skins/") || skin == "atlas/offline_skin") && !self.again_skin(&skin)
+        if (skin.starts_with("skins/")
+            || skin == "atlas/offline_skin"
+            || skin.starts_with("atlas/wardrobe/"))
+            && !self.again_skin(&skin)
         {
             let skin = atlas_client::tab_list::default_skin(uuid);
             return (skin.to_owned(), skin.contains("/slim/"));

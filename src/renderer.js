@@ -30,6 +30,12 @@ function motionReduced() {
 }
 function positionAccountPicker() {
   const picker=document.getElementById('account-picker'),rect=document.getElementById('profile-button').getBoundingClientRect();
+  if (state.settings.theme === 'mono') {
+    picker.style.inset='auto auto 78px 16px';
+    picker.style.maxHeight='calc(100vh - 120px)';
+    return;
+  }
+  picker.style.inset='auto';
   picker.style.top=`${rect.bottom+10}px`;
   picker.style.right=`${Math.max(16,innerWidth-rect.right)}px`;
   picker.style.maxHeight=`${Math.max(200,innerHeight-rect.bottom-30)}px`;
@@ -37,13 +43,13 @@ function positionAccountPicker() {
 function renderAccountPicker() {
   const picker=document.getElementById('account-picker'),account=state.accounts;
   if(!account)return;
-  const signature=JSON.stringify([accountPickerPage,account,state.settings.language]);
+  const signature=JSON.stringify([accountPickerPage,account,state.settings.language,state.settings.theme]);
   if(signature===accountPickerSignature)return;
   accountPickerSignature=signature;
   const back=button('picker-back','Назад','arrow-left','quiet');
   let content='';
   if(accountPickerPage==='list') {
-    content=`<div class="picker-heading"><strong>Аккаунты</strong>${button('picker-add','Добавить','plus','quiet')}</div><div class="picker-list">${account.accounts.map(a=>`<button class="picker-account" data-action="picker-select" data-id="${escapeHtml(a.id)}" aria-pressed="${a.id===account.selectedId}"><span class="profile-avatar" data-user-text>${escapeHtml(a.name.slice(0,1).toUpperCase())}</span><span class="picker-account-copy"><strong data-user-text>${escapeHtml(a.name)}</strong><small>${a.type==='microsoft'?'Microsoft':'Локальный профиль'}</small></span>${a.id===account.selectedId?icon('check'):''}</button>`).join('')}</div>`;
+    content=`<div class="picker-heading"><strong>Аккаунты</strong>${button('picker-add','Добавить','plus','quiet')}</div><div class="picker-list">${account.accounts.map(a=>`<button class="picker-account" data-action="picker-select" data-id="${escapeHtml(a.id)}" aria-pressed="${a.id===account.selectedId}">${profileAvatar(a)}<span class="picker-account-copy"><strong data-user-text>${escapeHtml(a.name)}</strong><small>${a.type==='microsoft'?'Microsoft':'Локальный профиль'}</small></span>${a.id===account.selectedId?icon('check'):''}</button>`).join('')}</div><button type="button" data-page="skins" class="picker-wardrobe">${icon('shirt')}<span>Мои скины</span>${icon('chevron-right')}</button>`;
   } else if(accountPickerPage==='add') {
     content=`<div class="picker-heading">${back}<strong>Добавить аккаунт</strong></div>${button('picker-local','Офлайн-профиль','user-round','secondary picker-choice')}${button('picker-microsoft','Microsoft','log-in','secondary picker-choice')}`;
   } else if(accountPickerPage==='local') {
@@ -269,10 +275,11 @@ function filePage() {
   return `<div class="instance-folder-list">${entries.map(([kind,glyph,label,folder])=>`<button type="button" class="file-row" data-open="${kind}" aria-label="${tr('Открыть')}: ${escapeHtml(folder)}">${icon(glyph)}<div><strong>${label}</strong><p data-user-text>${folder}</p></div><span class="file-open">Открыть</span></button>`).join('')}</div>`;
 }
 function settingsPage() {
-  const categories = [['appearance','palette','Оформление'],['memory','memory-stick','Память сборки'],['discord','radio','Discord'],['updates','download','Обновления'],['files','folder-code','Клиент и исходники']];
+  const categories = [['appearance','palette','Оформление'],['memory','memory-stick','Память сборки'],['statistics','chart-no-axes-column','Статистика'],['discord','radio','Discord'],['updates','download','Обновления'],['files','folder-code','Клиент и исходники']];
   const section = (id, content) => `<div class="settings-section" id="settings-${id}">${content}</div>`;
   return intro('Настройки', '') + `<div class="settings-layout"><nav class="settings-navigation" aria-label="Настройки">${categories.map(([id,glyph,label])=>`<button type="button" class="settings-category ${id===settingsAnchor?'active':''}" data-settings-anchor="${id}">${icon(glyph)}<span>${label}</span></button>`).join('')}</nav><div class="settings-panels">`
     + section('appearance', appearanceSettingsPanel()) + section('memory', memorySettingsPanel())
+    + section('statistics', statisticsPanel())
     + section('discord', discordSettingsPanel()) + section('updates', updateSettingsPanel()) + section('files', `<section class="panel"><div class="panel-heading">${icon('box')}<h3>Клиент и исходники</h3></div><div class="settings-row"><div><strong>Клиент</strong><p class="path">${escapeHtml(state.runtimePath)}</p></div>${button('choose-runtime','Выбрать .exe','folder')}</div><div class="settings-row"><div><strong>Исходники</strong><p class="path">${escapeHtml(state.sourceRoot)}</p></div><div class="row-actions">${button('open-source','Открыть исходники','arrow-up-right')}${button('choose-source','Выбрать папку','folder-code')}</div></div><div class="settings-row"><div><strong>Скрывать лаунчер во время игры</strong></div><label class="switch"><input type="checkbox" id="close-on-launch" ${state.settings.closeOnLaunch?'checked':''} aria-label="Скрывать лаунчер во время игры"><span class="switch-track"></span></label></div></section><section class="panel"><div class="panel-heading">${icon('hard-drive')}<h3>Папки</h3></div><div class="settings-row"><div><strong>Корневая папка</strong><p class="path">${escapeHtml(state.projectRoot)}</p></div>${button('open-project','Открыть','arrow-up-right')}</div><div class="settings-row"><div><strong>Сборки и настройки</strong><p class="path">${escapeHtml(state.dataRoot)}</p></div><span class="tag">${state.instances.length}</span></div></section>`)
     + '</div></div>';
 }
@@ -357,7 +364,7 @@ function render() {
   });
   document.getElementById('support-notice').hidden = state.supportVisible===false;
   const account = state.accounts?.accounts?.find(item => item.id === state.accounts.selectedId);
-  document.getElementById('profile-button').innerHTML = `<span class="profile-avatar" data-user-text>${escapeHtml((account?.name || 'Atlas').slice(0,1).toUpperCase())}</span><span class="profile-copy"><strong data-user-text>${escapeHtml(account?.name || 'Atlas')}</strong><small>${account?.type === 'microsoft' ? 'Microsoft' : tr('Офлайн')}</small></span>`;
+  document.getElementById('profile-button').innerHTML = `${profileAvatar(account)}<span class="profile-copy"><strong data-user-text>${escapeHtml(account?.name || 'Atlas')}</strong><small>${account?.type === 'microsoft' ? 'Microsoft' : tr('Офлайн')}</small></span>`;
   document.getElementById('atlas-version').textContent = state.version;
   const updateNotice=document.getElementById('update-notice');
   updateNotice.hidden=!['downloading','ready'].includes(state.update?.status);
@@ -366,12 +373,16 @@ function render() {
     : `<span>${escapeHtml(updateLabel())}</span>`;
   document.getElementById('instance-count').textContent = state.instances.length;
   document.getElementById('sidebar-instances').innerHTML = state.instances.map(instance=>`<button class="sidebar-instance ${instance.id===state.selectedId?'selected':''}" data-action="select-instance" data-id="${instance.id}">${cube(instance)}<span>${escapeHtml(instance.name)}</span></button>`).join('');
-  const renderer = {home:homePage,instances:instancesPage,mods:modsPage,settings:settingsPage,logs:logsPage};
+  const renderer = {home:homePage,instances:instancesPage,mods:modsPage,skins:wardrobe.page,settings:settingsPage,logs:logsPage};
   const dock=document.querySelector('.instance-dock');
   const previousConsole = document.getElementById('log-console');
   const previousLogTabs = document.getElementById('log-sessions');
   document.querySelector('main').append(dock);
-  document.getElementById('content').innerHTML = renderer[currentPage]();
+  if (currentPage !== 'skins' || !wardrobe.matches(account)) {
+    wardrobe.unmount();
+    document.getElementById('content').innerHTML = renderer[currentPage]();
+    if (currentPage === 'skins') wardrobe.mount(account);
+  } else wardrobe.sync(account);
   if (currentPage === 'logs' && previousConsole) {
     document.getElementById('log-console').replaceWith(previousConsole);
     document.getElementById('log-sessions').replaceWith(previousLogTabs);
@@ -383,6 +394,7 @@ function render() {
   renderInstall();
   updateNativeBuild();
   updatePlaytime();
+  updateStatistics();
   renderLaunchLogs();
   AtlasI18n.translateTree(document.body,state.settings.language);
   syncSceneFocus();
@@ -501,6 +513,8 @@ document.addEventListener('click', async event => {
   }
   if (control.dataset.window) { await invoke(()=>window.atlas.windowControl(control.dataset.window)); return; }
   if (control.dataset.page || control.classList.contains('brand')) {
+    if (control.dataset.page === 'skins') wardrobe.open(control.closest('#account-picker') ? 'local' : 'catalog');
+    document.getElementById('account-picker').hidePopover();
     currentPage = control.dataset.page || 'home';
     if(currentPage==='home' && control.closest('.primary-navigation'))currentTab='overview';
     if (currentPage === 'settings') settingsAnchor = 'appearance';
@@ -748,4 +762,4 @@ function updatePlaytime(){
   element.textContent=durationText(seconds);
  }
 }
-setInterval(() => { updatePlaytime(); updateNativeBuild(); }, 1000);
+setInterval(() => { updatePlaytime(); updateNativeBuild(); updateStatistics(); }, 1000);

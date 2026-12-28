@@ -658,7 +658,7 @@ impl Game<'_> {
         {
             active_ids.push(19);
         }
-        let music_targets = self.atlas_esc_music_targets((w, h));
+        let music_targets = self.atlas_esc_music_targets();
         active_ids.extend(music_targets.iter().map(|(id, _)| *id));
         if active_ids.is_empty() {
             return Ok(());

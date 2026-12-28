@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('atlas', {
   getState: () => ipcRenderer.invoke('atlas:get-state'),
+  getStatistics: () => ipcRenderer.invoke('atlas:get-statistics'),
   startupReady: () => ipcRenderer.invoke('atlas:startup-ready'),
   checkUpdates: () => ipcRenderer.invoke('atlas:check-updates'),
   applyUpdate: () => ipcRenderer.invoke('atlas:apply-update'),
@@ -29,6 +30,15 @@ contextBridge.exposeInMainWorld('atlas', {
   addLocalAccount: name => ipcRenderer.invoke('atlas:add-local-account', name),
   selectAccount: id => ipcRenderer.invoke('atlas:select-account', id),
   removeAccount: id => ipcRenderer.invoke('atlas:remove-account', id),
+  getSkins: () => ipcRenderer.invoke('atlas:get-skins'),
+  skinCatalog: options => ipcRenderer.invoke('atlas:skin-catalog', options),
+  skinPicture: id => ipcRenderer.invoke('atlas:skin-picture', id),
+  skinPreview: id => ipcRenderer.invoke('atlas:skin-preview', id),
+  wearSkin: (accountId, id) => ipcRenderer.invoke('atlas:wear-skin', accountId, id),
+  skinSource: id => ipcRenderer.invoke('atlas:skin-source', id),
+  importSkin: (name, bytes) => ipcRenderer.invoke('atlas:import-skin', name, bytes),
+  applySkin: (accountId, id, model) => ipcRenderer.invoke('atlas:apply-skin', accountId, id, model),
+  editSkin: (id, name) => ipcRenderer.invoke('atlas:edit-skin', id, name),
   startSignIn: () => ipcRenderer.invoke('atlas:start-signin'),
   cancelSignIn: () => ipcRenderer.invoke('atlas:cancel-signin'),
   openMicrosoft: () => ipcRenderer.invoke('atlas:open-microsoft'),

@@ -1,23 +1,35 @@
 //! Pause menu bar based on ESC Music Controller 1.0.0, AntiJOPA (MIT).
 use super::{
     Game,
-    esc_music::{Command, ID, Track},
+    esc_music::{Artwork, Command, ID, Track},
 };
 use crate::game::Screen;
 use atlas_client::{
-    hud::HudBatch,
+    hud::{HudBatch, TextureFlags, pictures::Picture},
+    hud_kit::motion::bezier,
     lang,
     ui_theme::{Face, Ui, color},
     widgets,
 };
-use std::{borrow::Cow, sync::Arc, time::Instant};
+use std::{
+    borrow::Cow,
+    io::Cursor,
+    sync::{Arc, OnceLock},
+    time::Instant,
+};
 use winit::{event::MouseButton, keyboard::KeyCode};
 
 type Bounds = [f32; 4];
 
-const PILL_H: f32 = 24.0;
-const MIN_WIDTH: f32 = 168.0;
-const TITLE_SIZE: f32 = 10.5;
+const PILL_W: f32 = 172.0;
+const PILL_H: f32 = 37.0;
+const CARD_W: f32 = 372.0;
+const CARD_H: f32 = 172.0;
+const CARD_SCALE: f32 = 0.78;
+const PILL_SCALE: f32 = 0.93;
+const MIN_WIDTH: f32 = 224.0;
+const CSS_EASE: [f32; 4] = [0.25, 0.1, 0.25, 1.0];
+const SHAPE_EASE: [f32; 4] = [0.32, 1.28, 0.5, 1.0];
 const PLAYBACK: [(u8, Command); 4] = [
     (20, Command::Previous),
     (21, Command::Toggle),
@@ -26,107 +38,143 @@ const PLAYBACK: [(u8, Command); 4] = [
 ];
 const SEEK_ID: u8 = 23;
 const PILL_ID: u8 = 24;
-const VOLUME_ID: u8 = 26;
-
-struct VolumeDrag {
-    id: Arc<str>,
-    level: f32,
-}
-
 #[derive(Default)]
 pub(super) struct State {
     seek_fraction: Option<f64>,
-    volume_drag: Option<VolumeDrag>,
     title: String,
     title_since: Option<Instant>,
-    expansion: f32,
+    reveal: Reveal,
     last_frame: Option<Instant>,
+    beat_time: f32,
+    seek_hover: f32,
     pinned: bool,
     keyboard: bool,
 }
 
+#[derive(Default)]
+struct Reveal {
+    opened: bool,
+    since: Option<Instant>,
+    from: [f32; 3],
+    values: [f32; 3],
+}
+
+impl Reveal {
+    fn update(&mut self, opened: bool, now: Instant) {
+        if let Some(since) = self.since {
+            self.values = reveal_values(
+                self.from,
+                self.opened,
+                now.duration_since(since).as_secs_f32(),
+            );
+        }
+        if self.opened != opened {
+            self.from = self.values;
+            self.since = Some(now);
+            self.opened = opened;
+        }
+    }
+
+    fn interactive(&self) -> bool {
+        self.values[0] >= 0.90 && self.values[2] >= 0.52
+    }
+}
+
+fn reveal_values(from: [f32; 3], opened: bool, seconds: f32) -> [f32; 3] {
+    let target = if opened { 1.0 } else { 0.0 };
+    let ease = |delay, duration| bezier(CSS_EASE, (seconds - delay) / duration);
+    let channels = [
+        bezier(SHAPE_EASE, seconds / 0.6),
+        if opened {
+            ease(0.0, 0.1)
+        } else {
+            ease(0.12, 0.2)
+        },
+        if opened {
+            ease(0.2, 0.3)
+        } else {
+            ease(0.0, 0.15)
+        },
+    ];
+    std::array::from_fn(|i| from[i] + (target - from[i]) * channels[i])
+}
+
 struct Layout {
+    gui_per_dp: f32,
     pill: Bounds,
     card: Bounds,
     cover: Bounds,
     buttons: [Bounds; 4],
     caption: Bounds,
     rail: Bounds,
-    seek_end: f32,
-    volume: Bounds,
+    stacked: bool,
 }
 
 impl Layout {
-    fn new(size: (f32, f32), pause_bottom: f32, duration: u64) -> Self {
-        let width = (size.0 - 16.0).clamp(0.0, 228.0);
-        let x = ((size.0 - width) / 2.0).floor();
-        let bottom = size.1 - 8.0;
-        let room = bottom - pause_bottom - 5.0;
-        let top = room < 42.0;
-        let tall = room >= 78.0;
-        let height = if tall {
-            86.0_f32.min(room)
-        } else if top {
-            38.0
-        } else {
-            42.0
-        };
-        let y = if top { 1.0 } else { bottom - height };
-        let pill_x = ((size.0 - 124.0) / 2.0).floor();
-        let pill_y = if top { y } else { bottom - PILL_H };
-        let text_x = x + if tall { 51.0 } else { 39.0 };
-        let buttons_x = if tall {
-            x + (width - 103.0) / 2.0
-        } else {
-            x + width - 102.0
-        };
-        let button_y = y + if tall { height - 38.0 } else { 5.0 };
-        let text_edge = if tall {
-            x + width - 10.0
-        } else {
-            buttons_x - 3.0
-        };
-        let time_width = if duration >= 3_600_000 { 41.0 } else { 33.0 };
-        let shared = !tall && duration > 0;
-        let seek_span = if shared { width * 0.60 } else { width };
-        let volume_left = if shared { seek_span } else { 0.0 };
-        Self {
-            pill: [pill_x, pill_y, 124.0, PILL_H],
-            card: [x, y, width, height],
-            cover: if tall {
-                [x + 10.0, y + 7.0, 32.0, 32.0]
-            } else if top {
-                [x + 10.0, y + 6.0, 20.0, 20.0]
+    fn new(batch: &HudBatch, pause_bottom: f32, duration: u64) -> Self {
+        let reference_density = Ui::reference_density(batch);
+        let (width_px, height_px) = (batch.width * batch.scale, batch.height * batch.scale);
+        let bottom_px = height_px - 14.0 * reference_density;
+        let space_px = bottom_px - pause_bottom * batch.scale - 9.0 * reference_density;
+        let full_density = reference_density
+            .min((width_px - 24.0) / CARD_W)
+            .min(space_px / CARD_H);
+        let stacked = full_density >= 0.76;
+        let open_scale = if stacked { CARD_SCALE } else { PILL_SCALE };
+        let density = open_scale
+            * if stacked {
+                full_density
             } else {
-                [x + 10.0, y + 6.0, 24.0, 24.0]
+                reference_density
+            };
+        let pill_scale = PILL_SCALE / open_scale;
+        let (pill_w, pill_h) = (PILL_W * pill_scale, PILL_H * pill_scale);
+        let gui_per_dp = density / batch.scale;
+        let w = width_px / density;
+        let width = if stacked {
+            CARD_W
+        } else {
+            (width_px / reference_density - 20.0).clamp(0.0, 300.0)
+        };
+        let x = (w - width) / 2.0;
+        let height = if stacked { CARD_H } else { 38.0 };
+        let top = !stacked && space_px / density < height;
+        let bottom = bottom_px / density;
+        let y = if top { 1.0 } else { bottom - height };
+        let pill_y = if top { y } else { bottom - pill_h };
+        let time_width = if stacked { 68.0 } else { 48.0 };
+        let time_width = time_width + if duration >= 3_600_000 { 12.0 } else { 0.0 };
+        let right_controls = x + width - 119.0;
+        Self {
+            gui_per_dp,
+            pill: [(w - pill_w) / 2.0, pill_y, pill_w, pill_h],
+            card: [x, y, width, height],
+            cover: if stacked {
+                [x + 26.0, y + 22.0, 60.0, 60.0]
+            } else {
+                [x + 9.0, y + 2.0, 22.0, 22.0]
             },
-            buttons: std::array::from_fn(|i| {
+            buttons: if stacked {
                 [
-                    buttons_x + i as f32 * 23.0 + if i == 3 { 5.0 } else { 0.0 },
-                    button_y,
-                    22.0,
-                    21.0,
+                    [x + 91.0, y + 118.0, 44.0, 44.0],
+                    [x + 164.0, y + 118.0, 44.0, 44.0],
+                    [x + 237.0, y + 118.0, 44.0, 44.0],
+                    [x + 318.0, y + 126.0, 28.0, 28.0],
                 ]
-            }),
-            caption: [
-                text_x,
-                y + if tall { 9.0 } else { 5.0 },
-                text_edge - text_x,
-                11.5,
-            ],
-            rail: [
-                x + time_width,
-                y + if tall { height - 42.0 } else { height - 8.0 },
-                seek_span - time_width * 2.0,
-                2.0,
-            ],
-            seek_end: x + seek_span,
-            volume: [
-                x + volume_left + 22.0,
-                y + height - 8.0,
-                width - volume_left - 50.0,
-                2.0,
-            ],
+            } else {
+                std::array::from_fn(|i| [right_controls + i as f32 * 28.0, y + 1.0, 26.0, 24.0])
+            },
+            caption: if stacked {
+                [x + 100.0, y + 30.5, 209.0, 22.0]
+            } else {
+                [x + 38.0, y + 1.0, right_controls - x - 43.0, 13.0]
+            },
+            rail: if stacked {
+                [x + time_width, y + 96.0, width - 2.0 * time_width, 16.0]
+            } else {
+                [x + time_width, y + 27.0, width - 2.0 * time_width, 8.0]
+            },
+            stacked,
         }
     }
 
@@ -134,26 +182,24 @@ impl Layout {
         self.card[2] >= MIN_WIDTH
     }
 
+    fn to_gui(&self, bounds: Bounds) -> Bounds {
+        bounds.map(|value| value * self.gui_per_dp)
+    }
+
+    fn cursor(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        (x / self.gui_per_dp, y / self.gui_per_dp)
+    }
+
     fn panel(&self, expansion: f32) -> Bounds {
         std::array::from_fn(|i| self.pill[i] + (self.card[i] - self.pill[i]) * expansion)
     }
 
     fn seek_target(&self) -> Bounds {
-        let [x, y, w, h] = self.rail;
-        [x - 3.0, y - 4.0, w + 6.0, h + 8.0]
+        self.rail
     }
 
     fn seek_fraction(&self, x: f32) -> f64 {
         f64::from(((x - self.rail[0]) / self.rail[2]).clamp(0.0, 1.0))
-    }
-
-    fn volume_target(&self) -> Bounds {
-        let [x, y, w, h] = self.volume;
-        [x - 3.0, y - 4.0, w + 6.0, h + 8.0]
-    }
-
-    fn volume_level(&self, x: f32) -> f32 {
-        ((x - self.volume[0]) / self.volume[2]).clamp(0.0, 1.0)
     }
 }
 
@@ -177,7 +223,7 @@ fn time_label(ms: u64) -> String {
     if hours > 0 {
         format!("{hours}:{minutes:02}:{seconds:02}")
     } else {
-        format!("{minutes:02}:{seconds:02}")
+        format!("{minutes}:{seconds:02}")
     }
 }
 
@@ -212,163 +258,143 @@ fn clipped_line(
     size: f32,
     [x, y, w, h]: Bounds,
     text: &str,
-    color: u32,
+    ink: u32,
     scroll: f32,
 ) {
     let start = ui.batch.vertices.len();
-    ui.text_line(face, size, h, x - scroll, y, color, text);
-    ui.batch.clip_since(start, x, y, x + w, y + h);
-}
-
-fn media_icon(ui: &mut Ui<'_>, rect: Bounds, control: usize, playing: bool, ink: u32) {
-    let [x, y, w, h] = rect;
-    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-    if control == 3 {
-        for (lead, direction) in [(cy - 3.5, 1.0), (cy + 2.5, -1.0)] {
-            let tip = cx + 5.0 * direction;
-            let base = cx + 1.0 * direction;
-            ui.rounded(cx - 4.5, lead, 9.0, 1.2, 0.6, ink);
-            let centre = [tip, lead + 0.6];
-            ui.batch.fill_quad(
-                ui.atlas,
-                [[base, lead - 1.6], centre, centre, [base, lead + 2.8]],
-                ink,
-            );
+    let measured = ui.text_line(face, size, h, x - scroll, y, ink, text);
+    let scale = ui.density / ui.batch.scale;
+    let (left, right) = (x * scale, (x + w) * scale);
+    ui.batch
+        .clip_since(start, left, y * scale, right, (y + h) * scale);
+    if measured > w {
+        let fade = 7.0 * scale;
+        for vertex in &mut ui.batch.vertices[start..] {
+            let x = vertex.pos[0];
+            let mut opacity = 1.0;
+            if scroll > 0.5 {
+                opacity = ((x - left) / fade).clamp(0.0, 1.0);
+            }
+            if measured - scroll > w + 0.5 {
+                opacity *= ((right - x) / fade).clamp(0.0, 1.0);
+            }
+            vertex.color = color::with_alpha(vertex.color, opacity);
         }
-        return;
-    }
-    if control == 1 && playing {
-        ui.rounded(cx - 3.75, cy - 4.75, 2.5, 9.5, 0.8, ink);
-        ui.rounded(cx + 1.25, cy - 4.75, 2.5, 9.5, 0.8, ink);
-        return;
-    }
-    let direction = if control == 0 { -1.0 } else { 1.0 };
-    let tip = cx + 4.0 * direction;
-    let base = cx - 3.0 * direction;
-    let center = [tip, cy];
-    ui.batch.fill_quad(
-        ui.atlas,
-        [[base, cy - 4.5], center, center, [base, cy + 4.5]],
-        ink,
-    );
-    if control != 1 {
-        ui.rounded(tip + 0.8 * direction - 0.7, cy - 4.3, 1.4, 8.6, 0.7, ink);
     }
 }
 
-fn draw_cover(ui: &mut Ui<'_>, rect: Bounds, track: Option<&Track>, alpha: f32) {
+fn draw_picture(ui: &mut Ui<'_>, picture: &Arc<Picture>, rect: Bounds, tint: u32) {
+    let scale = ui.density / ui.batch.scale;
+    ui.batch
+        .draw_picture(picture.clone(), rect.map(|value| value * scale), tint);
+}
+
+fn media_icons() -> &'static [Arc<Picture>; 5] {
+    static ICONS: OnceLock<[Arc<Picture>; 5]> = OnceLock::new();
+    ICONS.get_or_init(|| {
+        const SIDE: usize = 120;
+        let mut reader =
+            png::Decoder::new(Cursor::new(include_bytes!("assets/esc-music-icons.png")))
+                .read_info()
+                .expect("bundled music icons");
+        let mut sheet = vec![0; reader.output_buffer_size().expect("valid music icon size")];
+        let info = reader
+            .next_frame(&mut sheet)
+            .expect("valid music icon pixels");
+        assert_eq!(
+            (info.width, info.height, info.color_type),
+            ((5 * SIDE) as u32, SIDE as u32, png::ColorType::Rgba)
+        );
+        std::array::from_fn(|index| {
+            let start = index * SIDE * 4;
+            let mut pixels = Vec::with_capacity(SIDE * SIDE * 4);
+            for row in sheet.chunks_exact(5 * SIDE * 4) {
+                pixels.extend_from_slice(&row[start..start + SIDE * 4]);
+            }
+            Picture::rgba(
+                SIDE as u32,
+                SIDE as u32,
+                pixels,
+                TextureFlags {
+                    blur: true,
+                    clamp: true,
+                },
+            )
+            .expect("valid music icon dimensions")
+        })
+    })
+}
+
+fn media_icon(
+    ui: &mut Ui<'_>,
+    rect: Bounds,
+    control: usize,
+    playing: bool,
+    ink: u32,
+    compact: bool,
+) {
     let [x, y, w, h] = rect;
-    ui.rounded(
-        x,
-        y,
-        w,
-        h,
-        w * (7.0 / 24.0),
-        color::with_alpha(color::raised(), alpha),
-    );
-    if let Some(cover) = track.and_then(|track| track.cover.clone()) {
-        ui.batch
-            .draw_picture(cover, rect, color::with_alpha(u32::MAX, alpha));
-        return;
-    }
-    let ink = color::with_alpha(color::muted(), alpha);
-    ui.rounded(
-        x + w * 0.28,
-        y + h * 0.54,
-        w * 0.30,
-        h * 0.22,
-        h * 0.11,
+    let (index, size) = match control {
+        0 => (0, 30.0),
+        1 => (if playing { 2 } else { 1 }, 36.0),
+        2 => (3, 30.0),
+        _ => (4, 18.0),
+    };
+    let size = if compact { size * 0.59 } else { size };
+    draw_picture(
+        ui,
+        &media_icons()[index],
+        [x + (w - size) / 2.0, y + (h - size) / 2.0, size, size],
         ink,
     );
-    ui.rounded(x + w * 0.50, y + h * 0.27, w * 0.08, h * 0.37, 0.7, ink);
-    ui.rounded(x + w * 0.50, y + h * 0.27, w * 0.23, h * 0.09, 0.7, ink);
+}
+
+fn equalizer(ui: &mut Ui<'_>, [x, y, width, height]: Bounds, seconds: f32, ink: u32) {
+    let scale = width / 23.0;
+    let cycles = [
+        (1.0, 0.0),
+        (0.8, 0.45),
+        (1.2, 0.75),
+        (0.9, 0.2),
+        (1.05, 0.6),
+    ];
+    for (i, (length, offset)) in cycles.into_iter().enumerate() {
+        let phase = ((seconds + offset) / length).fract();
+        let amplitude = 0.625 - 0.375 * (phase * std::f32::consts::TAU).cos();
+        let bar = height * amplitude;
+        ui.rounded(
+            x + i as f32 * 5.0 * scale,
+            y + (height - bar) / 2.0,
+            3.0 * scale,
+            bar,
+            2.0 * scale,
+            ink,
+        );
+    }
+}
+
+fn draw_shell(ui: &mut Ui<'_>, [x, y, w, h]: Bounds, expansion: f32, pill_scale: f32) {
+    let opened = expansion.clamp(0.0, 1.0);
+    let compact = (1.0 - opened) * pill_scale;
+    let radius = 19.0 * compact + 42.0 * opened;
+    let drop = 8.0 * compact + 24.0 * opened;
+    let blur = 12.0 * compact + 25.0 * opened;
+    for (spread, alpha) in [(1.0, 6), (0.75, 9), (0.50, 13), (0.25, 19), (0.05, 25)] {
+        let grow = blur * spread;
+        ui.rounded(
+            x - grow,
+            y + drop - grow,
+            w + 2.0 * grow,
+            h + 2.0 * grow,
+            radius + grow,
+            color::hex(0, alpha),
+        );
+    }
+    ui.rounded(x, y, w, h, radius, color::hex(0, 255));
 }
 
 fn media_focus(id: u8) -> bool {
-    matches!(id, PILL_ID | SEEK_ID | VOLUME_ID) || PLAYBACK.iter().any(|(other, _)| *other == id)
-}
-
-fn draw_volume(
-    ui: &mut Ui<'_>,
-    layout: &Layout,
-    level: Option<f32>,
-    dragging: bool,
-    focused: bool,
-    alpha: f32,
-    cursor: (f32, f32),
-) {
-    let [x, y, w, h] = layout.volume;
-    let target = layout.volume_target();
-    let ready = alpha >= 0.52 && level.is_some();
-    let hovered = contains(target, cursor);
-    let fraction = level.unwrap_or(0.0);
-    if alpha >= 0.52 {
-        let label = lang::get(if ready {
-            "atlas.esc_music.volume"
-        } else {
-            "atlas.esc_music.volume_unavailable"
-        });
-        let kind = widgets::Kind::Slider {
-            value: fraction,
-            track: [x, w],
-        };
-        widgets::record_as(&label, target, ready, kind);
-        if ready {
-            widgets::target_as(target, kind);
-            widgets::slider_cursor(hovered || dragging, true, dragging);
-        }
-        widgets::narratable(|| widgets::Narratable::slider(label, target, ready).hovered(hovered));
-    }
-    let dim = color::with_alpha(color::muted(), alpha);
-    let ink = color::with_alpha(color::text(), alpha);
-    let cy = y + h / 2.0;
-    ui.rounded(x - 16.0, cy - 1.5, 3.0, 3.0, 0.5, dim);
-    ui.batch.fill_quad(
-        ui.atlas,
-        [
-            [x - 14.0, cy - 1.5],
-            [x - 10.0, cy - 3.8],
-            [x - 10.0, cy + 3.8],
-            [x - 14.0, cy + 1.5],
-        ],
-        dim,
-    );
-    ui.rounded(
-        x,
-        y,
-        w,
-        h,
-        h / 2.0,
-        color::with_alpha(color::hover(), alpha),
-    );
-    if ready {
-        ui.rounded(x, y, w * fraction, h, h / 2.0, ink);
-        if hovered || dragging || focused {
-            ui.rounded(x + w * fraction - 2.5, cy - 2.5, 5.0, 5.0, 2.5, ink);
-        }
-        if focused {
-            ui.border(
-                target[0],
-                target[1] + 0.5,
-                target[2],
-                target[3] - 1.0,
-                4.0,
-                color::accent(),
-            );
-        }
-    }
-    let value = level.map_or_else(|| "–".to_owned(), |level| format!("{:.0}%", level * 100.0));
-    ui.text_line(Face::Mono, 7.0, 9.0, x + w + 4.0, cy - 4.5, dim, &value);
-}
-
-fn transition(expansion: f32, open: bool, seconds: f32) -> f32 {
-    let target = if open { 1.0 } else { 0.0 };
-    let next = target + (expansion - target) * (-seconds * if open { 19.0 } else { 15.0 }).exp();
-    if (next - target).abs() < 0.003 {
-        target
-    } else {
-        next
-    }
+    matches!(id, PILL_ID | SEEK_ID) || PLAYBACK.iter().any(|(other, _)| *other == id)
 }
 
 impl Game<'_> {
@@ -381,52 +407,55 @@ impl Game<'_> {
             let state = &mut self.atlas_ports.esc_music_ui;
             state.title_since = None;
             state.last_frame = None;
-            state.expansion = 0.0;
+            state.reveal = Reveal::default();
+            state.beat_time = 0.0;
+            state.seek_hover = 0.0;
             state.pinned = false;
             state.keyboard = false;
-            state.volume_drag = None;
+            state.seek_fraction = None;
             return;
         }
         self.atlas_ports.esc_music.poll();
-        let (layout, duration) = self.atlas_esc_music_layout((batch.width, batch.height));
+        let (layout, duration) = self.atlas_esc_music_layout(batch);
         if !layout.visible() {
             return;
         }
         let playing = self.atlas_ports.esc_music.playing();
         let track = self.atlas_ports.esc_music.track();
-        let volume = track.and_then(|track| track.volume.as_ref());
         let state = &mut self.atlas_ports.esc_music_ui;
         if self.drag_button != Some(MouseButton::Left) {
             state.seek_fraction = None;
-            state.volume_drag = None;
-        } else if state
-            .volume_drag
-            .as_ref()
-            .is_some_and(|drag| volume.is_none_or(|volume| volume.id != drag.id))
-        {
-            state.volume_drag = None;
         }
         let now = Instant::now();
         let elapsed = state
             .last_frame
             .replace(now)
             .map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.05));
-        let hovered = contains(layout.panel(state.expansion), self.cursor);
+        let cursor = layout.cursor(self.cursor);
+        let hovered = contains(layout.panel(state.reveal.values[0]), cursor);
         let opened = hovered
             || state.pinned
             || state.seek_fraction.is_some()
-            || state.volume_drag.is_some()
             || (state.keyboard && self.pause_focus.is_some_and(media_focus));
-        state.expansion = transition(state.expansion, opened, elapsed);
+        state.reveal.update(opened, now);
+        let [expansion, mini_hidden, alpha] = state.reveal.values;
+        let controls_visible = state.reveal.interactive();
+        if playing {
+            state.beat_time += elapsed;
+        }
         let current = state.seek_fraction.map_or_else(
             || track.map_or(0, |track| position(track, now)),
             |fraction| (fraction * duration as f64) as u64,
         );
-        let mut ui = Ui::at_gui_scale(&self.gui.atlas, batch, self.cursor);
-        let [x, y, width, height] = layout.panel(state.expansion);
-        let radius = PILL_H / 2.0 + state.expansion * 3.0;
-        ui.rounded(x, y, width, height, radius, color::hex(0x090a0c, 252));
-        ui.border(x, y, width, height, radius, color::hex(0xffffff, 38));
+        let density = layout.gui_per_dp * batch.scale;
+        let mut ui = Ui::with_density(&self.gui.atlas, batch, self.cursor, density);
+        let panel = layout.panel(expansion);
+        let pill_scale = layout.pill[3] / PILL_H;
+        draw_shell(&mut ui, panel, expansion, pill_scale);
+        let artwork = match track.and_then(|track| track.cover.as_deref()) {
+            Some(cover) => cover,
+            None => Artwork::fallback(),
+        };
 
         let title = track.map_or_else(
             || Cow::Owned(lang::get("atlas.esc_music.no_track")),
@@ -443,47 +472,32 @@ impl Game<'_> {
             state.title_since = Some(now);
         }
         let since = *state.title_since.get_or_insert(now);
-        let alpha = ((state.expansion - 0.78) / 0.22).clamp(0.0, 1.0);
-        if alpha < 1.0 {
-            let compact_alpha = 1.0 - alpha;
-            let centre_y = y + height / 2.0;
-            draw_cover(
+        if mini_hidden < 1.0 {
+            let [x, y, w, h] = panel;
+            let compact_alpha = 1.0 - mini_hidden;
+            let cover = 25.0 * pill_scale;
+            let bars_h = 15.0 * pill_scale;
+            draw_picture(
                 &mut ui,
-                [x + 6.0, centre_y - 8.0, 16.0, 16.0],
-                track,
-                compact_alpha,
+                &artwork.compact,
+                [x + 6.0 * pill_scale, y + (h - cover) / 2.0, cover, cover],
+                color::with_alpha(u32::MAX, compact_alpha),
             );
-            let text_bounds = [x + 27.0, centre_y - 6.0, width - 55.0, 12.0];
-            let overflow = ui.measure(Face::Medium, 10.0, &state.title) - text_bounds[2];
-            clipped_line(
+            equalizer(
                 &mut ui,
-                Face::Medium,
-                10.0,
-                text_bounds,
-                &state.title,
-                color::with_alpha(color::text(), compact_alpha),
-                marquee_offset(overflow, now.duration_since(since).as_secs_f32()),
+                [
+                    x + w - 39.0 * pill_scale,
+                    y + (h - bars_h) / 2.0,
+                    23.0 * pill_scale,
+                    bars_h,
+                ],
+                state.beat_time,
+                color::with_alpha(artwork.accent, compact_alpha),
             );
-            let phase = now.duration_since(since).as_secs_f32() * 9.0;
-            for (i, max) in [5.0, 9.0, 12.0, 7.0].into_iter().enumerate() {
-                let h = if playing {
-                    3.0 + max * (0.52 + 0.32 * (phase + i as f32 * 1.27).sin())
-                } else {
-                    max * 0.46
-                };
-                ui.rounded(
-                    x + width - 21.0 + i as f32 * 3.4,
-                    centre_y - h / 2.0,
-                    1.9,
-                    h,
-                    1.0,
-                    color::with_alpha(color::muted(), compact_alpha),
-                );
-            }
         }
-        if alpha < 0.52 {
+        if !controls_visible {
             let label = lang::get("atlas.esc_music.controls");
-            let target = layout.panel(state.expansion);
+            let target = layout.to_gui(panel);
             widgets::record(&label, target, true);
             widgets::target(target);
             widgets::narratable(|| {
@@ -491,19 +505,39 @@ impl Game<'_> {
             });
             widgets::widget_cursor(hovered, true);
         }
-        if alpha < 0.12 {
+        if alpha <= 0.0 {
             ui.finish();
             return;
         }
-        draw_cover(&mut ui, layout.cover, track, alpha);
-        let overflow = ui.measure(Face::SemiBold, TITLE_SIZE, &state.title) - layout.caption[2];
+        let content_start = ui.batch.vertices.len();
+        draw_picture(
+            &mut ui,
+            if layout.stacked {
+                &artwork.full
+            } else {
+                &artwork.compact
+            },
+            layout.cover,
+            color::with_alpha(u32::MAX, alpha),
+        );
+        if layout.stacked {
+            let [x, y, _, _] = layout.card;
+            equalizer(
+                &mut ui,
+                [x + 323.0, y + 40.0, 23.0, 24.0],
+                state.beat_time,
+                color::with_alpha(artwork.accent, alpha),
+            );
+        }
+        let title_size = if layout.stacked { 17.0 } else { 12.0 };
+        let overflow = ui.measure(Face::SemiBold, title_size, &state.title) - layout.caption[2];
         clipped_line(
             &mut ui,
             Face::SemiBold,
-            TITLE_SIZE,
+            title_size,
             layout.caption,
             &state.title,
-            color::with_alpha(color::text(), alpha),
+            color::with_alpha(u32::MAX, alpha),
             marquee_offset(overflow, now.duration_since(since).as_secs_f32()),
         );
         if let Some(track) = track {
@@ -516,10 +550,15 @@ impl Game<'_> {
             clipped_line(
                 &mut ui,
                 Face::Regular,
-                8.75,
-                [x, y + h, w, 10.5],
+                if layout.stacked { 15.0 } else { 9.0 },
+                [
+                    x,
+                    y + h + if layout.stacked { 1.0 } else { 0.0 },
+                    w,
+                    if layout.stacked { 20.0 } else { 10.0 },
+                ],
                 &artist,
-                color::muted(),
+                color::with_alpha(color::hex(0xffffff, 140), alpha),
                 0.0,
             );
         }
@@ -539,173 +578,164 @@ impl Game<'_> {
             },
         ];
         for (i, (rect, name)) in layout.buttons.into_iter().zip(names).enumerate() {
-            let active = alpha >= 0.52 && track.is_some_and(|track| i != 3 || track.can_repeat);
-            let hovered = active && contains(rect, self.cursor);
+            let enabled = track.is_some_and(|track| i != 3 || track.can_repeat);
+            let active = controls_visible && enabled;
+            let hovered = active && contains(rect, cursor);
             let focused = active && self.pause_focus == Some(PLAYBACK[i].0);
             let label = lang::get(name);
-            if alpha >= 0.52 {
-                widgets::record(&label, rect, active);
+            let target = layout.to_gui(rect);
+            if controls_visible {
+                widgets::record(&label, target, active);
+                widgets::narratable(|| {
+                    widgets::Narratable::button(label, target, active)
+                        .hovered(hovered)
+                        .focused(focused)
+                });
             }
             if active {
-                widgets::target(rect);
+                widgets::target(target);
                 widgets::widget_cursor(hovered, true);
             }
-            widgets::narratable(|| {
-                widgets::Narratable::button(label, rect, active)
-                    .hovered(hovered)
-                    .focused(focused)
-            });
-            let [bx, by, bw, bh] = rect;
-            if active && (hovered || focused || i == 1) {
-                ui.rounded(
-                    bx + 1.0,
-                    by + 2.0,
-                    bw - 2.0,
-                    bh - 4.0,
-                    10.0,
-                    if hovered {
-                        color::hover()
-                    } else {
-                        color::raised()
-                    },
-                );
-            }
-            if focused {
-                ui.border(
-                    bx + 1.0,
-                    by + 2.0,
-                    bw - 2.0,
-                    bh - 4.0,
-                    10.0,
-                    color::accent(),
-                );
+            if focused && state.keyboard {
+                let [x, y, w, h] = rect;
+                ui.border(x, y, w, h, 8.0, u32::MAX);
             }
             let ink = if i == 3 && track.is_some_and(|track| track.repeat_one) {
-                color::accent()
-            } else if track.is_some_and(|track| i != 3 || track.can_repeat) {
-                color::text()
+                artwork.accent
+            } else if enabled && i != 3 {
+                u32::MAX
             } else {
-                color::with_alpha(color::muted(), 0.46)
+                color::hex(0xffffff, if enabled { 102 } else { 72 })
             };
-            media_icon(&mut ui, rect, i, playing, color::with_alpha(ink, alpha));
+            media_icon(
+                &mut ui,
+                rect,
+                i,
+                playing,
+                color::with_alpha(ink, alpha),
+                !layout.stacked,
+            );
         }
 
         let [rx, ry, rw, rh] = layout.rail;
         if duration > 0 && rw >= 16.0 {
             let time = time_label(current);
-            let total = time_label(duration);
-            let text_y = ry - 3.6;
-            let time_ink = color::with_alpha(color::muted(), alpha);
+            let remaining = format!("-{}", time_label(duration.saturating_sub(current)));
+            let time_size = if layout.stacked { 11.0 } else { 9.0 };
+            let time_line = if layout.stacked { 14.0 } else { 11.0 };
+            let text_y = ry + (rh - time_line) / 2.0;
+            let time_ink = color::with_alpha(color::hex(0xffffff, 140), alpha);
+            let inset = if layout.stacked { 26.0 } else { 10.0 };
             ui.text_line(
                 Face::Mono,
-                7.2,
-                9.6,
-                layout.card[0] + 10.0,
+                time_size,
+                time_line,
+                layout.card[0] + inset,
                 text_y,
                 time_ink,
                 &time,
             );
-            let total_x = layout.seek_end - 10.0 - ui.measure(Face::Mono, 7.2, &total);
-            ui.text_line(Face::Mono, 7.2, 9.6, total_x, text_y, time_ink, &total);
+            let remaining_x = layout.card[0] + layout.card[2]
+                - inset
+                - ui.measure(Face::Mono, time_size, &remaining);
+            ui.text_line(
+                Face::Mono,
+                time_size,
+                time_line,
+                remaining_x,
+                text_y,
+                time_ink,
+                &remaining,
+            );
             let fraction = (current as f64 / duration as f64).clamp(0.0, 1.0) as f32;
-            let target = layout.seek_target();
+            let target = layout.to_gui(layout.seek_target());
             let kind = widgets::Kind::Slider {
                 value: fraction,
-                track: [rx, rw],
+                track: [rx * layout.gui_per_dp, rw * layout.gui_per_dp],
             };
-            let can_seek = alpha >= 0.52 && track.is_some_and(|track| track.can_seek);
-            if alpha >= 0.52 {
+            let can_seek = controls_visible && track.is_some_and(|track| track.can_seek);
+            if controls_visible {
                 widgets::record_as(&lang::get("atlas.esc_music.seek"), target, can_seek, kind);
             }
             if can_seek {
                 widgets::target_as(target, kind);
             }
-            let hot = can_seek && (contains(target, self.cursor) || state.seek_fraction.is_some());
+            let hot = can_seek
+                && (contains(layout.seek_target(), cursor) || state.seek_fraction.is_some());
             let focused = can_seek && self.pause_focus == Some(SEEK_ID);
             widgets::slider_cursor(hot, true, state.seek_fraction.is_some());
+            let hover_step = elapsed / 0.2;
+            state.seek_hover = if hot {
+                (state.seek_hover + hover_step).min(1.0)
+            } else {
+                (state.seek_hover - hover_step).max(0.0)
+            };
+            let rail_h = if layout.stacked {
+                5.0 + 3.0 * bezier(CSS_EASE, state.seek_hover)
+            } else {
+                3.0
+            };
+            let rail_y = ry + (rh - rail_h) / 2.0;
             ui.rounded(
                 rx,
-                ry,
+                rail_y,
                 rw,
-                rh,
-                rh / 2.0,
-                color::with_alpha(color::hover(), alpha),
+                rail_h,
+                rail_h / 2.0,
+                color::with_alpha(color::hex(0xffffff, 56), alpha),
             );
-            let filled = rw * fraction;
             ui.rounded(
                 rx,
-                ry,
-                filled,
-                rh,
-                rh / 2.0,
-                color::with_alpha(color::text(), alpha),
+                rail_y,
+                rw * fraction,
+                rail_h,
+                rail_h / 2.0,
+                color::with_alpha(u32::MAX, alpha),
             );
-            if focused {
-                ui.border(
-                    rx - 3.0,
-                    ry - 2.75,
-                    rw + 6.0,
-                    rh + 5.5,
-                    4.0,
-                    color::accent(),
-                );
-            }
-            if hot || focused {
-                ui.rounded(
-                    rx + filled - 2.75,
-                    ry + rh / 2.0 - 2.75,
-                    5.5,
-                    5.5,
-                    2.75,
-                    color::text(),
-                );
+            if focused && state.keyboard {
+                ui.border(rx, ry, rw, rh, 5.0, u32::MAX);
             }
         }
-        if track.is_some() {
-            let level = state
-                .volume_drag
-                .as_ref()
-                .map(|drag| drag.level)
-                .or_else(|| volume.map(|volume| volume.level));
-            draw_volume(
-                &mut ui,
-                &layout,
-                level,
-                state.volume_drag.is_some(),
-                self.pause_focus == Some(VOLUME_ID),
-                alpha,
-                self.cursor,
-            );
+        if expansion < 1.0 {
+            let [x, y, w, h] = layout.to_gui(panel);
+            ui.batch.clip_since(content_start, x, y, x + w, y + h);
         }
         ui.finish();
     }
 
-    fn atlas_esc_music_layout(&self, size: (f32, f32)) -> (Layout, u64) {
+    fn atlas_esc_music_layout(&self, batch: &HudBatch) -> (Layout, u64) {
         let duration = self
             .atlas_ports
             .esc_music
             .track()
             .map_or(0, |track| track.duration_ms);
         (
-            Layout::new(size, self.pause_menu_bottom(size), duration),
+            Layout::new(
+                batch,
+                self.pause_menu_bottom((batch.width, batch.height)),
+                duration,
+            ),
             duration,
         )
     }
 
-    pub(in crate::game) fn atlas_esc_music_targets(&self, size: (f32, f32)) -> Vec<(u8, Bounds)> {
+    pub(in crate::game) fn atlas_esc_music_targets(&self) -> Vec<(u8, Bounds)> {
         if !self.atlas_esc_music_visible() {
             return Vec::new();
         }
-        let (layout, duration) = self.atlas_esc_music_layout(size);
+        let Some(batch) = self.gui_scale() else {
+            return Vec::new();
+        };
+        let (layout, duration) = self.atlas_esc_music_layout(&batch);
         if !layout.visible() {
             return Vec::new();
         }
         let mut targets = vec![(
             PILL_ID,
-            layout.panel(self.atlas_ports.esc_music_ui.expansion),
+            layout.to_gui(layout.panel(self.atlas_ports.esc_music_ui.reveal.values[0])),
         )];
         if let Some(track) = self.atlas_ports.esc_music.track()
-            && (self.atlas_ports.esc_music_ui.expansion >= 0.895
+            && (self.atlas_ports.esc_music_ui.reveal.interactive()
                 || self.pause_focus == Some(PILL_ID))
         {
             targets.extend(
@@ -714,13 +744,10 @@ impl Game<'_> {
                     .zip(layout.buttons)
                     .enumerate()
                     .filter(|(i, _)| *i != 3 || track.can_repeat)
-                    .map(|(_, ((id, _), rect))| (id, rect)),
+                    .map(|(_, ((id, _), rect))| (id, layout.to_gui(rect))),
             );
             if track.can_seek && duration > 0 && layout.rail[2] >= 16.0 {
-                targets.push((SEEK_ID, layout.seek_target()));
-            }
-            if track.volume.is_some() {
-                targets.push((VOLUME_ID, layout.volume_target()));
+                targets.push((SEEK_ID, layout.to_gui(layout.seek_target())));
             }
         }
         targets
@@ -752,20 +779,6 @@ impl Game<'_> {
         let Some(track) = self.atlas_ports.esc_music.track() else {
             return false;
         };
-        if id == VOLUME_ID
-            && matches!(key, KeyCode::ArrowLeft | KeyCode::ArrowRight)
-            && let Some(volume) = &track.volume
-        {
-            let id = volume.id.clone();
-            let step = if key == KeyCode::ArrowLeft {
-                -0.05
-            } else {
-                0.05
-            };
-            let level = (volume.level + step).clamp(0.0, 1.0);
-            self.atlas_ports.esc_music.set_volume(&id, level);
-            return true;
-        }
         let action = match key {
             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
                 PLAYBACK.iter().find_map(|(control, command)| {
@@ -796,18 +809,16 @@ impl Game<'_> {
     pub(in crate::game) fn atlas_esc_music_mouse(&mut self, button: i32, pressed: bool) -> bool {
         if !self.atlas_esc_music_visible() {
             self.atlas_ports.esc_music_ui.seek_fraction = None;
-            self.atlas_ports.esc_music_ui.volume_drag = None;
             return false;
         }
         if button != 0 {
             return false;
         }
-        let (layout, duration) = self.atlas_esc_music_layout(self.gui_size());
+        let Some(batch) = self.gui_scale() else {
+            return false;
+        };
+        let (layout, duration) = self.atlas_esc_music_layout(&batch);
         if !pressed {
-            if let Some(drag) = self.atlas_ports.esc_music_ui.volume_drag.take() {
-                self.atlas_ports.esc_music.set_volume(&drag.id, drag.level);
-                return true;
-            }
             let Some(fraction) = self.atlas_ports.esc_music_ui.seek_fraction.take() else {
                 return false;
             };
@@ -819,18 +830,21 @@ impl Game<'_> {
             return true;
         }
         let state = &mut self.atlas_ports.esc_music_ui;
-        if !layout.visible() || !contains(layout.panel(state.expansion), self.cursor) {
+        let cursor = layout.cursor(self.cursor);
+        if !layout.visible() || !contains(layout.panel(state.reveal.values[0]), cursor) {
+            state.pinned = false;
+            state.keyboard = false;
             return false;
         }
         state.keyboard = false;
-        if state.expansion < 0.895 {
+        if !state.reveal.interactive() {
             state.pinned = !state.pinned;
             self.pause_focus = Some(PILL_ID);
             return true;
         }
         if let Some(track) = self.atlas_ports.esc_music.track() {
             for (rect, (id, command)) in layout.buttons.into_iter().zip(PLAYBACK) {
-                if contains(rect, self.cursor)
+                if contains(rect, cursor)
                     && (!matches!(command, Command::RepeatOne) || track.can_repeat)
                 {
                     self.pause_focus = Some(id);
@@ -842,46 +856,35 @@ impl Game<'_> {
             if track.can_seek
                 && duration > 0
                 && layout.rail[2] >= 16.0
-                && contains(layout.seek_target(), self.cursor)
+                && contains(layout.seek_target(), cursor)
             {
                 self.pause_focus = Some(SEEK_ID);
-                state.seek_fraction = Some(layout.seek_fraction(self.cursor.0));
+                state.seek_fraction = Some(layout.seek_fraction(cursor.0));
                 self.audio.play_button_click();
                 return true;
             }
-            if let Some(volume) = &track.volume
-                && contains(layout.volume_target(), self.cursor)
-            {
-                self.pause_focus = Some(VOLUME_ID);
-                state.volume_drag = Some(VolumeDrag {
-                    id: volume.id.clone(),
-                    level: layout.volume_level(self.cursor.0),
-                });
-                return true;
-            }
         }
-        state.pinned = false;
+        state.pinned = !state.pinned;
         true
     }
 
     pub(in crate::game) fn atlas_esc_music_drag(&mut self) -> bool {
         if self.drag_button != Some(MouseButton::Left) || !self.atlas_esc_music_visible() {
             self.atlas_ports.esc_music_ui.seek_fraction = None;
-            self.atlas_ports.esc_music_ui.volume_drag = None;
             return false;
         }
         let state = &self.atlas_ports.esc_music_ui;
-        if state.seek_fraction.is_none() && state.volume_drag.is_none() {
+        if state.seek_fraction.is_none() {
             return false;
         }
 
-        let (layout, duration) = self.atlas_esc_music_layout(self.gui_size());
-        if let Some(drag) = &mut self.atlas_ports.esc_music_ui.volume_drag {
-            drag.level = layout.volume_level(self.cursor.0);
-            return true;
-        }
-        if layout.rail[2] >= 16.0 && duration > 0 {
-            self.atlas_ports.esc_music_ui.seek_fraction = Some(layout.seek_fraction(self.cursor.0));
+        let Some(batch) = self.gui_scale() else {
+            return false;
+        };
+        let (layout, duration) = self.atlas_esc_music_layout(&batch);
+        if layout.visible() && duration > 0 {
+            self.atlas_ports.esc_music_ui.seek_fraction =
+                Some(layout.seek_fraction(layout.cursor(self.cursor).0));
             return true;
         }
         false
@@ -907,12 +910,11 @@ mod tests {
             can_repeat: true,
             repeat_one: false,
             native_repeat: false,
-            volume: None,
             sampled_at: now - Duration::from_millis(1500),
             cover: None,
         };
         assert_eq!(position(&track, now), 59_750);
-        assert_eq!(time_label(position(&track, now)), "00:59");
+        assert_eq!(time_label(position(&track, now)), "0:59");
         assert_eq!(position(&track, now + Duration::from_secs(4)), 60_000);
         track.playing = false;
         assert_eq!(position(&track, now), 58_250);
@@ -934,31 +936,67 @@ mod tests {
     }
 
     #[test]
-    fn card_eases_open_and_closed_with_elapsed_time() {
-        let first = transition(0.0, true, 0.02);
-        assert!(first > 0.0 && first < 1.0);
-        let later = transition(first, true, 0.25);
-        assert!(later > 0.98);
-        let shrinking = transition(later, false, 0.02);
-        assert!(shrinking < later && shrinking > 0.0);
-        let layout = Layout::new((430.0, 300.0), 180.0, 120_000);
+    fn card_uses_the_reference_reveal_curve_and_fades_each_content_group() {
+        let from = [0.0; 3];
+        assert_eq!(reveal_values(from, true, 0.0), from);
+        assert_eq!(reveal_values(from, true, 0.1)[1..], [1.0, 0.0]);
+        assert!(reveal_values(from, true, 0.4)[0] > 1.0);
+        assert_eq!(reveal_values(from, true, 0.6), [1.0; 3]);
+        assert_eq!(reveal_values([1.0; 3], false, 0.6), from);
+        let layout = Layout::new(&HudBatch::new([1280, 720]), 180.0, 120_000);
         assert_eq!(layout.panel(0.0), layout.pill);
         assert_eq!(layout.panel(1.0), layout.card);
     }
 
     #[test]
     fn controls_stay_clear_of_pause_buttons_even_in_short_windows() {
-        let roomy = Layout::new((430.0, 300.0), 210.0, 1_230_000);
-        let compact = Layout::new((320.0, 240.0), 210.0, 3_600_000);
-        assert!(roomy.card[1] > 210.0);
+        let roomy = Layout::new(&HudBatch::new([1280, 720]), 178.0, 1_230_000);
+        let compact = Layout::new(&HudBatch::new([320, 240]), 217.0, 3_600_000);
+        assert!(roomy.stacked);
+        assert!(roomy.to_gui(roomy.card)[1] > 178.0);
+        assert!(!compact.stacked);
         assert!(compact.card[1] + compact.card[3] < 40.0);
-        let seek = compact.seek_target();
-        let volume = compact.volume_target();
-        assert!(seek[2] >= 16.0);
-        assert!(seek[0] + seek[2] < volume[0]);
-        assert_eq!(
-            compact.seek_fraction(compact.rail[0] + compact.rail[2] / 2.0),
-            0.5
-        );
+        for layout in [roomy, compact] {
+            let seek = layout.seek_target();
+            for [x, y, w, h] in layout.buttons {
+                assert!(y + h <= seek[1] || y >= seek[1] + seek[3]);
+                assert!(x >= layout.card[0] && x + w <= layout.card[0] + layout.card[2]);
+            }
+            assert!(seek[2] >= 16.0);
+            assert_eq!(
+                layout.seek_fraction(layout.rail[0] + layout.rail[2] / 2.0),
+                0.5
+            );
+        }
+    }
+
+    #[test]
+    fn panel_size_and_hit_targets_follow_the_window_at_each_gui_scale() {
+        for resolution in [[1280, 720], [1920, 1080], [3840, 2160]] {
+            let mut batch = HudBatch::new(resolution);
+            for scale in [1.0, 2.0, 4.0] {
+                batch.scale = scale;
+                batch.width = resolution[0] as f32 / scale;
+                batch.height = resolution[1] as f32 / scale;
+                let layout = Layout::new(&batch, batch.height * 0.72, 123_456);
+                let card = layout.to_gui(layout.card);
+                assert!(card[2] * scale <= resolution[0] as f32 - 20.0);
+                let [x, y, w, h] = layout.buttons[1];
+                let [gx, gy, gw, gh] = layout.to_gui(layout.buttons[1]);
+                let pointer = layout.cursor((gx + gw / 2.0, gy + gh / 2.0));
+                assert!(contains([x, y, w, h], pointer));
+                let centers = layout
+                    .buttons
+                    .map(|[x, y, w, h]| (x + w / 2.0, y + h / 2.0));
+                assert!(
+                    centers
+                        .iter()
+                        .all(|center| (center.1 - centers[0].1).abs() < 0.001)
+                );
+                let first_gap = centers[1].0 - centers[0].0;
+                let last_gap = centers[3].0 - centers[2].0;
+                assert!((first_gap - last_gap).abs() < 0.001);
+            }
+        }
     }
 }

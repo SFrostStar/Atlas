@@ -3,7 +3,7 @@
 #[path = "ias_ui.rs"]
 mod ui;
 
-use super::Game;
+use super::{super::wardrobe::Wardrobe, Game};
 use atlas_client::{lang, ui::EditBox};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -86,16 +86,22 @@ struct Catalog {
     microsoft: Microsoft,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 struct Account {
     id: String,
     name: String,
     #[serde(rename = "type")]
     kind: String,
     uuid: Option<String>,
+    skin_id: Option<String>,
+    skin_model: Option<String>,
 }
 
 impl Account {
+    fn skin_location(&self) -> Option<String> {
+        Wardrobe::location(self.skin_id.as_deref()?, self.skin_model.as_deref()?)
+    }
     fn online(&self) -> bool {
         self.kind == "microsoft"
     }
@@ -150,6 +156,8 @@ struct Reply {
     account_id: Option<String>,
     name: Option<String>,
     session_path: Option<PathBuf>,
+    skin_path: Option<PathBuf>,
+    skin_model: Option<String>,
     error: Option<String>,
 }
 
@@ -194,6 +202,7 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
 pub(super) struct State {
     config: Config,
     catalog: Catalog,
+    refresh_previews: bool,
     last_read: Option<Instant>,
     search: EditBox,
     nickname: EditBox,
@@ -225,6 +234,7 @@ impl Default for State {
         Self {
             catalog: Catalog::default(),
             config: Config::default(),
+            refresh_previews: true,
             last_read: None,
             search,
             nickname,
@@ -286,8 +296,9 @@ impl State {
 
     fn refresh(&mut self) {
         if let Some(paths) = paths()
-            && let Some(catalog) = read_json(&paths.catalog)
+            && let Some(catalog) = read_json::<Catalog>(&paths.catalog)
         {
+            self.refresh_previews |= self.catalog.accounts != catalog.accounts;
             self.catalog = catalog;
         }
     }
@@ -430,6 +441,8 @@ impl Game<'_> {
                 .and_then(|name| self.atlas_switch_account(name, reply.session_path.as_deref()));
             match result {
                 Ok(()) => {
+                    self.wardrobe
+                        .select(reply.skin_path.as_deref(), reply.skin_model.as_deref());
                     if self.atlas_ports.ias.config.close_on_login {
                         self.native_mod_screen_close(ACCOUNT_SCREEN);
                     } else {

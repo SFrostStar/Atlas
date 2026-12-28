@@ -484,6 +484,7 @@ mod vault;
 mod vehicle_teleport;
 mod villagers;
 mod wandering_trader;
+mod wardrobe;
 mod weather;
 mod win;
 mod wind;
@@ -2723,6 +2724,7 @@ struct Game<'a> {
     /// and mannequins) resolve through the services in the background.
     skin_profiles: RefCell<atlas_client::skins::Resolver>,
     skin_slots: atlas_client::skins::SkinSlots,
+    wardrobe: wardrobe::Wardrobe,
     /// Cosmetics on players (game/cosmetics.rs), off by default.
     cosmetics: cosmetics::Cosmetics,
     /// 3D skin layers: each player's outer layer as one slab per painted
@@ -11495,6 +11497,9 @@ impl<'a> Game<'a> {
             lod_blue_map: None,
             lod_covered_at: None,
             view_arrival: Default::default(),
+            wardrobe: wardrobe::Wardrobe::from_launcher(
+                options.execution_role.is_client() && !options.split_guest,
+            ),
             options,
             player: None,
             spawn: None,

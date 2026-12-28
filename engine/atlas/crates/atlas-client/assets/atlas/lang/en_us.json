@@ -1233,8 +1233,6 @@
   "atlas.esc_music.pause": "Pause",
   "atlas.esc_music.next": "Next track",
   "atlas.esc_music.seek": "Playback position",
-  "atlas.esc_music.volume": "App volume",
-  "atlas.esc_music.volume_unavailable": "App volume unavailable",
   "atlas.esc_music.no_track": "Nothing playing",
   "atlas.esc_music.unknown_track": "Unknown track",
   "atlas.esc_music.unknown_artist": "Unknown artist",

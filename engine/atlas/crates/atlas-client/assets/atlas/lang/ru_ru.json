@@ -1071,8 +1071,6 @@
   "atlas.esc_music.pause": "Пауза",
   "atlas.esc_music.next": "Следующий трек",
   "atlas.esc_music.seek": "Позиция воспроизведения",
-  "atlas.esc_music.volume": "Громкость приложения",
-  "atlas.esc_music.volume_unavailable": "Громкость приложения недоступна",
   "atlas.esc_music.no_track": "Ничего не играет",
   "atlas.esc_music.unknown_track": "Неизвестный трек",
   "atlas.esc_music.unknown_artist": "Неизвестный исполнитель",
